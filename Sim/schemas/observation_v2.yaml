@@ -1,0 +1,106 @@
+# Normative observation contract v2 (draft).
+# v2 = frozen v1 0-99 plus the 100-127 extension block for tasks B/C.
+schema: observation_v2
+version: 2
+status: draft
+dtype: float32
+size: 128
+frame: bh
+base:
+  schema: observation_v1
+  version: 1
+  size: 100
+normalization_ranges:
+  R_plate_m: 10.0
+  R_dart_m: 10.0
+  V_dart_mps: 25.0
+  T_ttc_s: 5.0
+  age_scale_s: 0.5
+  v_min_task_mps:
+    B: 2.0
+    C: 0.5
+schema_id: "sha256 over this YAML plus the resolved normalization_ranges; any change requires a new schema version"
+conventions:
+  frame: "extension fields use B_h; plate normal points from the plate toward the approach side"
+  invalid: "invalid scalar = 0; invalid mask = 0; phase one-hot may be all zero"
+  plate_id: "the 1-5 identity is confirmed by MissionController; it is intentionally not a policy input"
+segments:
+  - name: plate_relative_position
+    range: [100, 102]
+    count: 3
+    frame: bh
+    description: "armor-plate center relative to the aircraft in B_h"
+    fields:
+      - {name: plate_relative_forward_m, offset: 0, count: 1, unit: m, scale: 10.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: plate_relative_left_m, offset: 1, count: 1, unit: m, scale: 10.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: plate_relative_up_m, offset: 2, count: 1, unit: m, scale: 10.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: plate_normal
+    range: [103, 105]
+    count: 3
+    frame: bh
+    description: "unit armor-plate outward normal in B_h"
+    fields:
+      - {name: plate_normal_x, offset: 0, count: 1, unit: unit, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: plate_normal_y, offset: 1, count: 1, unit: unit, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: plate_normal_z, offset: 2, count: 1, unit: unit, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: plate_tracking
+    range: [106, 110]
+    count: 5
+    description: "plate validity, confidence, age, distance and alignment"
+    fields:
+      - {name: plate_valid, offset: 0, count: 1, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: plate_confidence, offset: 1, count: 1, unit: 0-1, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: plate_age_s, offset: 2, count: 1, unit: s, scale: 0.5, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: plate_distance_m, offset: 3, count: 1, unit: m, scale: 10.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: plate_facing_cos, offset: 4, count: 1, unit: -1..1, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: dart_relative_position
+    range: [111, 113]
+    count: 3
+    frame: bh
+    description: "dart center relative to the aircraft in B_h"
+    fields:
+      - {name: dart_relative_forward_m, offset: 0, count: 1, unit: m, scale: 10.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: dart_relative_left_m, offset: 1, count: 1, unit: m, scale: 10.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: dart_relative_up_m, offset: 2, count: 1, unit: m, scale: 10.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: dart_relative_velocity
+    range: [114, 116]
+    count: 3
+    frame: bh
+    description: "dart velocity relative to the aircraft in B_h"
+    fields:
+      - {name: dart_relative_velocity_forward_mps, offset: 0, count: 1, unit: m/s, scale: 25.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: dart_relative_velocity_left_mps, offset: 1, count: 1, unit: m/s, scale: 25.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: dart_relative_velocity_up_mps, offset: 2, count: 1, unit: m/s, scale: 25.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: dart_tracking
+    range: [117, 120]
+    count: 4
+    description: "dart time-to-closest-approach, validity, confidence and age"
+    fields:
+      - {name: dart_ttc_s, offset: 0, count: 1, unit: s, scale: 5.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: dart_valid, offset: 1, count: 1, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: dart_confidence, offset: 2, count: 1, unit: 0-1, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: dart_age_s, offset: 3, count: 1, unit: s, scale: 0.5, clip: [0.0, 1.0], invalid: 0.0}
+
+  - name: mission_phase_onehot
+    range: [121, 124]
+    count: 4
+    description: "task-specific mission phase; exactly one 1 for a valid phase"
+    fields:
+      - {name: phase_onehot, offset: 0, count: 4, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+    mapping:
+      B: [outbound_observe, strike, recover, return_land]
+      C: [search_detect, track, intercept_strike, verify_recover_return]
+
+  - name: engagement
+    range: [125, 127]
+    count: 3
+    description: "speed margin, engagement geometry and reserved slot"
+    fields:
+      - {name: engage_speed_margin, offset: 0, count: 1, unit: ratio, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: engagement_cosine, offset: 1, count: 1, unit: -1..1, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: reserved, offset: 2, count: 1, unit: fixed, scale: 1.0, clip: [0.0, 0.0], invalid: 0.0}

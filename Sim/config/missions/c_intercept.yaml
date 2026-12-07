@@ -1,0 +1,107 @@
+# Task C (Plan C-B High-Arc Sim2Real): intercept realistic high-parabola RMUC dart (37-45 deg,
+# apex 5.8-7.4 m clearing the 3.50 m central Big Rune) launched from the real RMUC2027 dart gate
+# opening (z = 0.95 m) with realistic aerodynamic drag (CdA = 6.0e-4 m^2, li718peizhe/feibiao).
+# Gate-open warning -> fly to own-base terminal dive funnel ambush (z = 3.80 m, ~3.4 m ahead of
+# own base) -> upward-pitched (+22 deg) vision EKF -> 3D plane-piercing align + pure side-cut
+# -> immediate attitude recovery + async deflection verify -> fast 4 m/s return -> dock land.
+task: C
+scene: c_dart
+detector_mode: sim_vision
+seed_range: [0, 999]
+assets:
+  plate_small: assets/armor_am01/armor_am01.usdc
+  plate_large: assets/armor_am11/armor_am11.usdc
+  dart: assets/dart_dx_r1/dart_dx_r1.usdc
+plate:
+  protected: {id: 3, team: blue, size: large}
+  pose:
+    anchor: blue_base_dart_target
+    position_m: [11.5926, 0.0, 1.3254]
+    normal: [-0.4618, 0.0, 0.8870]
+    tilt_deg: 62.5
+launch:
+  position_m: [-12.35, 6.71, 0.95]
+  delay_s: 4.5
+  speed_mps: 15.98
+  elevation_deg: 42.0
+  drag_cda_m2: 0.0006
+  dart_mass_kg: 0.30
+  aim: plate_center
+drone_start:
+  position_m: [1.03237595, 1.1366742, 1.78575]
+  yaw_rad: 0.7853981633974483
+  mode: airborne
+teams:
+  blue:
+    drone_start:
+      position_m: [1.03237595, 1.1366742, 1.78575]
+      yaw_rad: 0.7853981633974483
+      mode: airborne
+    plate:
+      protected: {id: 3, team: blue, size: large}
+      pose:
+        anchor: blue_base_dart_target
+        position_m: [11.5926, 0.0, 1.3254]
+        normal: [-0.4618, 0.0, 0.8870]
+        tilt_deg: 62.5
+    launch:
+      position_m: [-12.35, 6.71, 0.95]
+      delay_s: 4.5
+      speed_mps: 15.98
+      elevation_deg: 42.0
+      drag_cda_m2: 0.0006
+      dart_mass_kg: 0.30
+      aim: plate_center
+  red:
+    drone_start:
+      position_m: [-1.03237595, -1.1366742, 1.78575]
+      yaw_rad: -2.356194490192345
+      mode: airborne
+    plate:
+      protected: {id: 3, team: red, size: large}
+      pose:
+        anchor: red_base_dart_target
+        position_m: [-11.5942, 0.0, 1.3254]
+        normal: [0.4618, 0.0, 0.8870]
+        tilt_deg: 62.5
+    launch:
+      position_m: [12.35, -6.71, 0.95]
+      delay_s: 4.5
+      speed_mps: 15.98
+      elevation_deg: 42.0
+      drag_cda_m2: 0.0006
+      dart_mass_kg: 0.30
+      aim: plate_center
+intercept:
+  approach_side_ratio_min: 0.5
+  active_speed_min_mps: 0.5
+  wait_tube_radius_m: 0.3
+  wait_time_max_s: 1.0
+deflection:
+  # Formal C uses the model collision/real airframe geometry (sim2real, no added bumper probe).
+  contact_surface: model
+  plate_margin_m: 0.5
+  verify_horizon_s: 3.0
+  probe_forward_m: 0.0
+  probe_cross_m: 0.0
+detection:
+  range_m: 14.0
+  # Standard RMUC 2.1 mm M12 wide-angle global-shutter lens (OV9281/OAK-D W): keeps steep
+  # high-arc diving darts inside FOV down to ~2.5 m even during 40 deg broadside sprint bank.
+  horizontal_fov_deg: 120.0
+  vertical_fov_deg: 75.0
+  camera_pitch_deg: 22.0
+  latency_s: 0.04
+  confirm_hits: 2
+  min_confidence: 0.55
+timeouts:
+  search_s: 20.0
+  track_s: 5.0
+  intercept_s: 15.0
+  strike_s: 10.0
+  verify_s: 6.0
+  recover_s: 5.0
+  return_s: 20.0
+  land_s: 15.0
+reward:
+  profile: c_v1

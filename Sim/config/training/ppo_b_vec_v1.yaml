@@ -1,0 +1,32 @@
+# Task B PPO v1 (formal contact_surface=model, single-process GPU 64-env vectorized).
+# Warm-started from Filtered BC (runs/ppo_b_bc_init/model.zip, 64/64 full_mission valid strikes)
+# which itself transferred from Task A v10 (observation_v1_vel5 -> observation_v2_vel5).
+profile: b_vec_v1
+env_config: config/missions/b_strike.yaml
+obs_schema: observation_v2_vel5
+sim_device: cuda:0
+ppo_device: cuda:0
+vec_single_process: true
+team: auto
+n_envs: 64
+seed: 11
+total_timesteps: 1500000
+rollout_steps: 256
+batch_size: 512
+n_epochs: 10
+learning_rate: 0.00012
+lr_schedule: constant
+init_action_std: 0.20
+ent_coef: 0.001
+gamma: 0.99
+net_arch: [256, 256]
+max_speed_mps: 4.0
+max_horizontal_accel_mps2: 4.5
+checkpoint_freq: 250000
+curriculum:
+  - name: mixed_early
+    fraction: 0.30
+    notes: "50% strike_align + 20% midfield_strike + 30% full_mission (polish RECOVER -> RETURN -> LAND while preserving 100% strike)"
+  - name: mixed_b
+    fraction: 0.70
+    notes: "60% full dock-to-dock round-trip around Big Rune + 20% midfield_strike + 20% strike_align"

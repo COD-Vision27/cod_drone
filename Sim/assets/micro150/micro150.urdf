@@ -1,0 +1,117 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="micro150">
+  <!--CAD V2.0, body frame FLU, lengths in meters and mass in kilograms.-->
+  <!--Total mass specified by the user. CoM and envelope-based inertia are preliminary.-->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="0.150" />
+      <inertia ixx="0.0001517244173" iyy="0.0001517242266" izz="0.0002415720807" ixy="0" ixz="0" iyz="0" />
+    </inertial>
+    <visual name="frame">
+      <geometry>
+        <mesh filename="meshes/frame.stl" />
+      </geometry>
+      <material name="frame_material">
+        <color rgba="0.16 0.17 0.18 1" />
+      </material>
+    </visual>
+    <visual name="guards">
+      <geometry>
+        <mesh filename="meshes/guards.stl" />
+      </geometry>
+      <material name="guards_material">
+        <color rgba="0.39 0.43 0.51 1" />
+      </material>
+    </visual>
+    <visual name="motors">
+      <geometry>
+        <mesh filename="meshes/motors.stl" />
+      </geometry>
+      <material name="motors_material">
+        <color rgba="0.57 0.59 0.63 1" />
+      </material>
+    </visual>
+    <visual name="dampers">
+      <geometry>
+        <mesh filename="meshes/dampers.stl" />
+      </geometry>
+      <material name="dampers_material">
+        <color rgba="0.18 0.18 0.19 1" />
+      </material>
+    </visual>
+    <visual name="flight_controller">
+      <geometry>
+        <mesh filename="meshes/flight_controller.stl" />
+      </geometry>
+      <material name="flight_controller_material">
+        <color rgba="0.09 0.31 0.22 1" />
+      </material>
+    </visual>
+    <visual name="compute_board">
+      <geometry>
+        <mesh filename="meshes/compute_board.stl" />
+      </geometry>
+      <material name="compute_board_material">
+        <color rgba="0.28 0.49 0.22 1" />
+      </material>
+    </visual>
+    <visual name="front_camera">
+      <geometry>
+        <mesh filename="meshes/front_camera.stl" />
+      </geometry>
+      <material name="front_camera_material">
+        <color rgba="0.39 0.28 0.19 1" />
+      </material>
+    </visual>
+    <visual name="flow_sensor">
+      <geometry>
+        <mesh filename="meshes/flow_sensor.stl" />
+      </geometry>
+      <material name="flow_sensor_material">
+        <color rgba="0.26 0.18 0.14 1" />
+      </material>
+    </visual>
+    <collision name="collision_envelope">
+      <geometry>
+        <mesh filename="meshes/collision_envelope.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="rotor_front_left" />
+  <joint name="rotor_front_left_fixed" type="fixed">
+    <parent link="base_link" />
+    <child link="rotor_front_left" />
+    <origin xyz="0.02600002 0.02600000 -0.01915000" rpy="0 0 0" />
+  </joint>
+  <link name="rotor_front_right" />
+  <joint name="rotor_front_right_fixed" type="fixed">
+    <parent link="base_link" />
+    <child link="rotor_front_right" />
+    <origin xyz="0.02600002 -0.02600000 -0.01915000" rpy="0 0 0" />
+  </joint>
+  <link name="rotor_rear_left" />
+  <joint name="rotor_rear_left_fixed" type="fixed">
+    <parent link="base_link" />
+    <child link="rotor_rear_left" />
+    <origin xyz="-0.02600002 0.02600000 -0.01915000" rpy="0 0 0" />
+  </joint>
+  <link name="rotor_rear_right" />
+  <joint name="rotor_rear_right_fixed" type="fixed">
+    <parent link="base_link" />
+    <child link="rotor_rear_right" />
+    <origin xyz="-0.02600002 -0.02600000 -0.01915000" rpy="0 0 0" />
+  </joint>
+  <link name="front_camera_mount" />
+  <joint name="front_camera_mount_fixed" type="fixed">
+    <parent link="base_link" />
+    <child link="front_camera_mount" />
+    <origin xyz="0.04274004 -0.00009479 0.01600000" rpy="0 0 0" />
+  </joint>
+  <link name="flow_sensor_mount" />
+  <joint name="flow_sensor_mount_fixed" type="fixed">
+    <parent link="base_link" />
+    <child link="flow_sensor_mount" />
+    <origin xyz="0.03875908 -0.00000000 -0.00770000" rpy="0 0 0" />
+  </joint>
+</robot>

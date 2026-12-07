@@ -1,0 +1,76 @@
+# Task B: recognize the opponent base's native RMUC2027 UAV slanted armor plate
+# (below the green dart guidance light / dart target at z=1.325m; no extra spawned plates),
+# 3D dive-strike along the true slanted normal, pull-up recover, fast 4 m/s return around
+# Big Rune, and downward-visual-marker precision dock landing with physical touchdown confirmation.
+task: B
+scene: b_plate
+detector_mode: sim_vision
+seed_range: [0, 999]
+assets:
+  plate_small: assets/armor_am01/armor_am01.usdc
+  plate_large: assets/armor_am11/armor_am11.usdc
+plate:
+  target: {id: 3, team: red, size: large}
+  distractors: []
+  pose:
+    anchor: red_base_uav_slanted_armor
+    position_m: [-11.4446, 0.0, 1.0750]
+    normal: [0.4618, 0.0, 0.8870]
+    tilt_deg: 62.5
+drone_start:
+  position_m: [1.03237595, 1.1366742, 1.78575]
+  yaw_rad: 0.7853981633974483
+  mode: airborne
+teams:
+  blue:
+    drone_start:
+      position_m: [1.03237595, 1.1366742, 1.78575]
+      yaw_rad: 0.7853981633974483
+      mode: airborne
+    plate:
+      target: {id: 3, team: red, size: large}
+      distractors: []
+      pose:
+        anchor: red_base_uav_slanted_armor
+        position_m: [-11.4446, 0.0, 1.0750]
+        normal: [0.4618, 0.0, 0.8870]
+        tilt_deg: 62.5
+  red:
+    drone_start:
+      position_m: [-1.03237595, -1.1366742, 1.78575]
+      yaw_rad: -2.356194490192345
+      mode: airborne
+    plate:
+      target: {id: 3, team: blue, size: large}
+      distractors: []
+      pose:
+        anchor: blue_base_uav_slanted_armor
+        position_m: [11.4430, 0.0, 1.0750]
+        normal: [-0.4618, 0.0, 0.8870]
+        tilt_deg: 62.5
+observation:
+  standoff_m: 1.55
+  height_m: 2.45
+  confirm_hits: 5
+  confirm_max_age_s: 0.15
+  confirm_min_confidence: 0.6
+strike:
+  # Formal B uses the native RMUC2027 model collision surface (no added bumper probe or extra plates).
+  # Plan A Sim2Real architecture: PPO handles OUTBOUND/RECOVER/RETURN while pure relative-frame
+  # downward-camera PBVS handles STRIKE using front+downward PnP fusion (immune to global VIO drift).
+  contact_surface: model
+  control_mode: pbvs_downward
+  v_min_mps: 2.0
+  incidence_max_deg: 15.0
+  contact_rect_m: [0.230, 0.127]
+  retry: 0
+  probe_forward_m: 0.0
+timeouts:
+  outbound_s: 20.0
+  observe_s: 10.0
+  strike_s: 10.0
+  recover_s: 5.0
+  return_s: 20.0
+  land_s: 15.0
+reward:
+  profile: b_v1

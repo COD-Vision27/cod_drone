@@ -1,0 +1,58 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "Field" (
+        prepend references = @../map/rmuc2027/rmuc2027_scene.usdc@
+    )
+    {
+    }
+
+    # Same-source co-registered static collision meshes + ripple heightfields + official docks.
+    def Xform "FieldCollision" (
+        prepend references = @../map/rmuc2027/rmuc2027_collision.usdc@
+    )
+    {
+        token visibility = "invisible"
+    }
+
+    def Xform "Micro150" (
+        prepend references = @../micro150/micro150.usdc@
+    )
+    {
+        # Positive dock (Blue side, +X,+Y) slot_4 surface z=1.76 + micro150 min_z(0.02475) + 0.001 clearance
+        double3 xformOp:translate = (1.03237595, 1.1366742, 1.78575)
+        quatf xformOp:orient = (0.92387953, 0, 0, 0.38268343)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+    }
+
+    def DomeLight "Light"
+    {
+        float inputs:intensity = 1200
+    }
+
+    def "Cameras"
+    {
+        def Camera "Overview"
+        {
+            float2 clippingRange = (0.005, 150)
+            float focalLength = 36
+            float horizontalAperture = 36
+            float verticalAperture = 27
+            matrix4d xformOp:transform = ( (0.7746911604930252, 0.6323397867080399, -2.77555756156289e-17, 0), (-0.3641013248420055, 0.4460672628988551, 0.817590497876669, -0), (0.5169950010418533, -0.6333801316081471, 0.5758001196437702, 0), (22, -27, 23, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }
+    }
+}
+
+def PhysicsScene "PhysicsScene"
+{
+    vector3f physics:gravityDirection = (0, 0, -1)
+    float physics:gravityMagnitude = 9.81
+}

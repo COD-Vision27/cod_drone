@@ -1,0 +1,66 @@
+# Task A: static waypoint + obstacle-avoidance navigation (supports blue and red teams + curriculum).
+task: A
+scene: a_nav
+detector_mode: sim_ideal
+seed_range: [0, 999]
+assets: {}
+drone_start:
+  position_m: [1.03237595, 1.1366742, 1.78575]
+  yaw_rad: 0.7853981633974483
+  mode: airborne
+waypoint:
+  position_m: [-8.0, 3.84, 1.5]
+  yaw_rad: 0.7853981633974483
+teams:
+  blue:
+    drone_start:
+      position_m: [1.03237595, 1.1366742, 1.78575]
+      yaw_rad: 0.7853981633974483
+      mode: airborne
+    waypoint:
+      position_m: [-8.0, 3.84, 1.5]
+      yaw_rad: 0.7853981633974483
+    waypoint_stages:
+      clear_short:
+        - {position_m: [3.5, 1.5, 1.80]}
+        - {position_m: [3.5, -1.5, 1.80]}
+        - {position_m: [2.5, 2.5, 1.80]}
+        - {position_m: [1.5, -2.5, 1.80]}
+      midfield_gantry:
+        - {position_m: [-3.5, 2.5, 1.80]}
+        - {position_m: [-4.0, -1.0, 1.80]}
+        - {position_m: [5.0, -3.5, 1.80]}
+        - {position_m: [0.0, -4.5, 1.80]}
+      full_arena:
+        - {position_m: [-8.0, 3.84, 1.50]}
+        - {position_m: [-8.5, 0.0, 1.60]}
+        - {position_m: [-11.8, 4.67, 1.50]}
+        - {position_m: [-7.5, -4.5, 1.60]}
+  red:
+    drone_start:
+      position_m: [-1.03237595, -1.1366742, 1.78575]
+      yaw_rad: -2.356194490192345
+      mode: airborne
+    waypoint:
+      position_m: [8.0, -3.84, 1.5]
+      yaw_rad: 0.7853981633974483
+    waypoint_stages:
+      clear_short:
+        - {position_m: [-3.5, -1.5, 1.80]}
+        - {position_m: [-3.5, 1.5, 1.80]}
+        - {position_m: [-2.5, -2.5, 1.80]}
+        - {position_m: [-1.5, 2.5, 1.80]}
+      midfield_gantry:
+        - {position_m: [3.5, -2.5, 1.80]}
+        - {position_m: [4.0, 1.0, 1.80]}
+        - {position_m: [-5.0, 3.5, 1.80]}
+        - {position_m: [0.0, 4.5, 1.80]}
+      full_arena:
+        - {position_m: [8.0, -3.84, 1.50]}
+        - {position_m: [8.5, 0.0, 1.60]}
+        - {position_m: [11.8, -4.67, 1.50]}
+        - {position_m: [7.5, 4.5, 1.60]}
+timeouts:
+  episode_s: 30.0
+reward:
+  profile: a_v1

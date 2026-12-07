@@ -1,0 +1,17 @@
+# Floating PhysX asset built from STL/小机机V2.0. Paths are relative to this YAML file.
+usd_path: ../assets/micro150/micro150.usdc
+variants: {}
+expected_mass_kg: 0.150
+
+# Rotor +Z is its thrust direction. The spin pattern is provisional until wiring and props are confirmed.
+rotors:
+  front_left: {prim: Geometry/base_link/rotor_front_left, spin: cw}
+  front_right: {prim: Geometry/base_link/rotor_front_right, spin: ccw}
+  rear_left: {prim: Geometry/base_link/rotor_rear_left, spin: ccw}
+  rear_right: {prim: Geometry/base_link/rotor_rear_right, spin: cw}
+
+# Per-motor values for the installed motor, propeller, and battery operating point.
+propulsion:
+  max_thrust_n: null
+  reaction_torque_per_thrust_m: null
+  motor_time_constant_s: null

@@ -1,0 +1,64 @@
+# Normative action contract.
+# 3-dim normalized action mapped to B_h velocity and yaw rate.
+schema: action
+version: 1
+status: draft
+dtype: float32
+size: 3
+frame: bh
+fields:
+  - {name: a_forward, index: 0, range: [-1.0, 1.0], mapping: "clip(a, 0, 1) * V_fwd(mode)"}
+  - {name: a_left, index: 1, range: [-1.0, 1.0], mapping: "a * V_lat(mode)"}
+  - {name: a_yaw_rate_up, index: 2, range: [-1.0, 1.0], mapping: "a * Yaw_max(mode)"}
+combined_limit: "if hypot(v_fwd, v_lat) > V_combined(mode), scale (v_fwd, v_lat) equally"
+invalid: "reject NaN/Inf; forward command must be nonnegative; zero action maps to zero velocity"
+modes:
+  NAV_TRAIN:
+    v_fwd_max_mps: 4.0
+    v_lat_max_mps: 1.0
+    yaw_max_rad_s: 1.5
+    v_combined_max_mps: 4.0
+    use: simulation
+  NAV_FLIGHT:
+    v_fwd_max_mps: 0.5
+    v_lat_max_mps: 0.25
+    yaw_max_rad_s: 0.6
+    v_combined_max_mps: 0.5
+    use: flight_first
+  OBSERVE:
+    v_fwd_max_mps: 0.8
+    v_lat_max_mps: 0.4
+    yaw_max_rad_s: 0.6
+    v_combined_max_mps: 0.8
+    use: simulation
+  STRIKE:
+    v_fwd_max_mps: 3.0
+    v_lat_max_mps: 0.8
+    yaw_max_rad_s: 0.6
+    v_combined_max_mps: 3.0
+    use: simulation
+  INTERCEPT:
+    v_fwd_max_mps: 6.0
+    v_lat_max_mps: 2.0
+    yaw_max_rad_s: 1.5
+    v_combined_max_mps: 6.0
+    use: simulation
+  RECOVER:
+    v_fwd_max_mps: 0.8
+    v_lat_max_mps: 0.5
+    yaw_max_rad_s: 0.6
+    v_combined_max_mps: 0.8
+    use: simulation
+  RETURN:
+    v_fwd_max_mps: 4.0
+    v_lat_max_mps: 1.0
+    yaw_max_rad_s: 1.5
+    v_combined_max_mps: 4.0
+    use: simulation
+flight_first:
+  v_forward_max_mps: 0.5
+  v_lateral_max_mps: 0.25
+  yaw_rate_max_rad_s: 0.6
+  v_combined_max_mps: 0.5
+  vertical_speed_max_mps: 0.25
+backend_note: "current VelocityEnv executes vx/vy only and holds initial heading; the yaw channel requires a backend extension before three-axis acceptance"

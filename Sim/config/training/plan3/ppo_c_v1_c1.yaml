@@ -1,0 +1,46 @@
+# Plan 3 Stage 3 Chunk 1/2: Task C specialized ppo_c_vec_v1 (warm-started from ppo_b_vec_v5,
+# 75% high/far over-Big-Rune VIO-drifted return + 25% full_mission anti-forgetting).
+profile: c_vec_v1_c1
+env_config: config/missions/b_strike.yaml
+obs_schema: observation_v2_vel5
+sim_device: cuda:0
+ppo_device: cuda:0
+vec_single_process: true
+team: auto
+n_envs: 64
+seed: 711
+total_timesteps: 2000000
+rollout_steps: 256
+batch_size: 512
+n_epochs: 10
+learning_rate: 0.00005
+lr_schedule: linear
+lr_min_fraction: 0.50
+target_kl: 0.03
+max_grad_norm: 0.5
+init_action_std: 0.14
+min_action_std: 0.05
+max_action_std: 0.45
+ent_coef: 0.0003
+gamma: 0.99
+net_arch: [256, 256]
+max_speed_mps: 4.0
+max_horizontal_accel_mps2: 4.5
+checkpoint_freq: 250000
+domain_randomization:
+  enabled: true
+  vio_pos_drift_xy_m: 0.30
+  vio_yaw_drift_rad: 0.070
+  vel_noise_std_mps: 0.05
+  ang_vel_noise_std_radps: 0.05
+  depth_rel_noise_std: 0.025
+  depth_abs_noise_std_m: 0.025
+  depth_dropout_prob: 0.08
+  thrust_scale_jitter: 0.08
+  accel_scale_jitter: 0.08
+  wind_accel_xy_mps2: 0.30
+  pnp_noise_enabled: false
+  pnp_dropout_prob: 0.0
+curriculum:
+  - name: task_c_return
+    fraction: 1.0

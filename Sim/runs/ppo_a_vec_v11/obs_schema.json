@@ -1,0 +1,4 @@
+{
+  "obs_schema": "observation_v1_vel5",
+  "ego_velocity_scale": 5.0
+}

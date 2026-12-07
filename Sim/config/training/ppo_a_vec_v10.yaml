@@ -1,0 +1,29 @@
+# Task A PPO v10 (Step 3): unclip 3-4 m/s ego velocity observation saturation via
+# versioned schema `observation_v1_vel5` (EGO_VELOCITY_SCALE = 5.0 m/s), warm-started
+# from v9 with exact function-preserving 5/3 input column rescaling.
+profile: a_vec_v10
+env_config: config/missions/a_nav.yaml
+obs_schema: observation_v1_vel5
+sim_device: cuda:0
+ppo_device: cuda:0
+vec_single_process: true
+team: auto
+n_envs: 64
+seed: 10
+total_timesteps: 1500000
+rollout_steps: 256
+batch_size: 512
+n_epochs: 10
+learning_rate: 0.00018
+lr_schedule: linear
+lr_min_fraction: 0.1
+init_action_std: 0.30
+ent_coef: 0.0
+gamma: 0.99
+net_arch: [256, 256]
+max_speed_mps: 4.0
+max_horizontal_accel_mps2: 4.5
+checkpoint_freq: 250000
+curriculum:
+  - name: obstacle_course
+    fraction: 1.0

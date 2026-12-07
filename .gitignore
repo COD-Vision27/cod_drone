@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+.vscode/
+build/
+log/
+Sim/artifacts/
+Sim/assets/scenes/*_seed*.usda
+Sim/runs/*
+!Sim/runs/ppo_a_vec_v11/
+!Sim/runs/ppo_b_vec_v5/
+!Sim/runs/ppo_c_vec_v1/
+

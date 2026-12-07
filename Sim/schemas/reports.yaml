@@ -1,0 +1,49 @@
+# Normative report contracts for the target observer.
+schema: reports
+version: 1
+status: draft
+description: "Plate and dart reports produced by TargetObserver and consumed by MissionController."
+time:
+  age: "use_time_s - capture_time_s after mapping to a common monotonic clock"
+  transport_latency: "arrival_time_s - capture_time_s; recorded separately"
+plate_report:
+  description: "One armor-plate observation."
+  fields:
+    plate_id: {type: int, values: "1-5; 0 means invalid", invalid: 0}
+    team: {type: enum, values: [red, blue, unknown], invalid: unknown}
+    size_class: {type: enum, values: [small, large, unknown], invalid: unknown}
+    position_world: {type: vec3, unit: m, frame: world}
+    normal_world: {type: vec3, unit: unit, frame: world, description: "outward normal toward the approach side"}
+    confidence: {type: float, range: [0.0, 1.0], invalid: 0.0}
+    capture_time_s: {type: float, unit: s}
+    arrival_time_s: {type: float, unit: s, invalid: null}
+    valid: {type: bool, invalid: false}
+    source: {type: enum, values: [sim_ideal, sim_vision]}
+dart_report:
+  description: "One dart observation."
+  fields:
+    position_world: {type: vec3, unit: m, frame: world}
+    velocity_world: {type: vec3, unit: m/s, frame: world}
+    confidence: {type: float, range: [0.0, 1.0], invalid: 0.0}
+    capture_time_s: {type: float, unit: s}
+    arrival_time_s: {type: float, unit: s, invalid: null}
+    valid: {type: bool, invalid: false}
+    source: {type: enum, values: [sim_ideal, sim_vision]}
+pose_health:
+  description: "Pose trust for protection and mission decisions."
+  fields:
+    valid: {type: bool, invalid: false}
+    age_s: {type: float, unit: s, invalid: null}
+    precision_m: {type: float, unit: m, invalid: null}
+    loss_reason: {type: enum, values: [none, timeout, disagreement, reset, outlier], invalid: timeout}
+    drift_m_sim_only: {type: float, unit: m, invalid: null, description: "simulation diagnostic only"}
+observer_output:
+  fields:
+    plate: {type: plate_report}
+    dart: {type: dart_report}
+    pose_health: {type: pose_health}
+    frame_id: {type: int}
+    capture_time_s: {type: float, unit: s}
+notes:
+  - "invalid report fields use the listed fill; validity and confidence make the gap explicit."
+  - "ideal reports are interface/training evidence only; formal vision acceptance uses sim_vision."

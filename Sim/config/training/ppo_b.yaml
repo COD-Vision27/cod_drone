@@ -1,0 +1,41 @@
+# Task B PPO training profile (formal contact_surface=model, no probe).
+profile: b_v1
+env_config: config/missions/b_strike.yaml
+algo: PPO
+policy: MlpPolicy
+sim_device: cpu
+ppo_device: cuda:0
+team: auto
+n_envs: 2
+seed: 0
+total_timesteps: 400000
+learning_rate: 0.0003
+gamma: 0.99
+rollout_steps: 1024
+batch_size: 128
+n_epochs: 10
+net_arch: [128, 128]
+tensorboard_log: runs/ppo_b/tensorboard
+checkpoint_freq: 50000
+max_speed_mps: 3.0
+max_horizontal_accel_mps2: 2.5
+curriculum:
+  - name: strike_align
+    fraction: 0.25
+    notes: "start at standoff_m facing target plate; master OBSERVE -> STRIKE (>2 m/s, <=15 deg) -> RECOVER on model surface"
+  - name: midfield_strike
+    fraction: 0.25
+    notes: "midfield approach -> observation alignment -> model contact -> recover"
+  - name: full_mission
+    fraction: 0.50
+    notes: "full dock-to-dock loop: OUTBOUND -> OBSERVE -> STRIKE -> RECOVER -> RETURN -> LAND"
+evaluation:
+  episodes: 20
+  metrics:
+    - completed_rate
+    - strike_valid_rate
+    - strike_invalid_rate
+    - recovery_ok_rate
+    - return_reached_rate
+    - crash_rate
+    - mean_return_error_m

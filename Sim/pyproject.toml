@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airplan-sim"
+version = "0.1.0"
+description = "micro150 simulation and task-system framework"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "PyYAML>=6", "ruff>=0.5"]
+rl = ["gymnasium>=1.0", "stable-baselines3>=2.3"]
+
+[project.scripts]
+airplan = "airplan_sim.cli.main:main"
+
+[tool.setuptools.packages.find]
+include = ["airplan_sim*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["isaac: requires Isaac Sim (run separately)"]
+addopts = "-m 'not isaac'"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true

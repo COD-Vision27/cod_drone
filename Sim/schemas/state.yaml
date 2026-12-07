@@ -1,0 +1,34 @@
+# Normative state estimate contract.
+# Mirrors the T011 state message for the simulation side.
+schema: state
+version: 1
+status: draft
+description: "State estimate consumed by perception, mission and safety."
+time:
+  fields: [capture_time_s, arrival_time_s, use_time_s]
+  mapping: "map device capture time to the same monotonic clock; simulation uses the sim clock"
+  age: "use_time_s - capture_time_s; this is the staleness used by protection and observation"
+  transport_latency: "arrival_time_s - capture_time_s; recorded separately, never used as age"
+  chronology: "reject time reversal; duplicate and out-of-order frames must be marked invalid"
+fields:
+  position_world_m: {type: vec3, unit: m, frame: world, invalid: reject}
+  velocity_world_mps: {type: vec3, unit: m/s, frame: world, invalid: reject}
+  orientation_world_xyzw: {type: quat, unit: unit, frame: world, invalid: reject}
+  angular_velocity_body_rad_s: {type: vec3, unit: rad/s, frame: body, invalid: reject}
+  height_world_z_m: {type: float, unit: m, frame: world, invalid: reject}
+  height_agl_down_tof_m: {type: float, unit: m, frame: agl, invalid: null}
+  height_valid: {type: bool, invalid: false}
+  position_precision_m: {type: float, unit: m, invalid: null}
+  velocity_precision_mps: {type: float, unit: m/s, invalid: null}
+  source: {type: enum, values: [sim_ideal, sim_vision, fc, replay], invalid: null}
+  capture_time_s: {type: float, unit: s, invalid: reject}
+  arrival_time_s: {type: float, unit: s, invalid: reject}
+  use_time_s: {type: float, unit: s, invalid: reject}
+  frame_id: {type: int, invalid: -1}
+  reset_counter: {type: int, invalid: -1}
+  validity: {type: bool, invalid: false}
+  quality: {type: object, description: "health flags and missing-field reasons"}
+notes:
+  - "world_z and down-ToF AGL are different near the highland platform; do not mix them."
+  - "drift_m is a simulation diagnostic only; it is not directly observable on the real aircraft."
+  - "after pose loss, do not assume a zero-velocity command holds position; stop, hand over or land via the flight controller."

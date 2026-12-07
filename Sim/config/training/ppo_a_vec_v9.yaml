@@ -1,0 +1,29 @@
+# Task A PPO v9: fine-tuning inside the shared physics-calibrated motion-direction
+# clearance speed envelope (training == MissionEnv == 3D Kit Replay parity).
+# Warm-started from v8 so PPO learns fluid turning/escape whenever forward clearance
+# smoothly throttles approach speed, without any clumsy Replay steering hijack.
+profile: a_vec_v9
+env_config: config/missions/a_nav.yaml
+sim_device: cuda:0
+ppo_device: cuda:0
+vec_single_process: true
+team: auto
+n_envs: 64
+seed: 9
+total_timesteps: 1500000
+rollout_steps: 256
+batch_size: 512
+n_epochs: 10
+learning_rate: 0.00020
+lr_schedule: linear
+lr_min_fraction: 0.1
+init_action_std: 0.35
+ent_coef: 0.0
+gamma: 0.99
+net_arch: [256, 256]
+max_speed_mps: 4.0
+max_horizontal_accel_mps2: 4.5
+checkpoint_freq: 250000
+curriculum:
+  - name: obstacle_course
+    fraction: 1.0

@@ -1,0 +1,13 @@
+# Simulation pinhole camera. The focal length is derived from the horizontal FOV.
+width: 320
+height: 200
+horizontal_fov_deg: 60.0
+clipping_range_m: [0.03, 3.0]
+
+# Child of the airframe's rigid body. Offsets are in the mount's forward-left-up frame.
+mount_prim: front_camera_mount
+position_offset_m: [0.002, 0.0, 0.0]
+orientation_offset_xyzw: [0.0, 0.0, 0.0, 1.0]
+
+# Lower, middle, and upper height edges in the aircraft heading frame, in meters.
+sector_height_edges_m: [-0.20, 0.0, 0.20]

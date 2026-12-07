@@ -1,0 +1,29 @@
+# Task A PPO v7: dense procedural 3D obstacle & aerial-tunnel navigation curriculum.
+# Trains across 30% RMUC2027 native (dock + cross-Big-Rune), 25% dense pillar slalom,
+# 25% 3D enclosed aerial tunnels (with entrance wing walls & optional exit pillar),
+# and 20% wide baffle walls / blind chicanes, plus odometry drift and in-place yaw escape.
+profile: a_vec_v7
+env_config: config/missions/a_nav.yaml
+sim_device: cuda:0
+ppo_device: cuda:0
+vec_single_process: true
+team: auto
+n_envs: 64
+seed: 7
+total_timesteps: 2600000
+rollout_steps: 256
+batch_size: 512
+n_epochs: 10
+learning_rate: 0.00022
+lr_schedule: linear
+lr_min_fraction: 0.1
+init_action_std: 0.38
+ent_coef: 0.0
+gamma: 0.99
+net_arch: [256, 256]
+max_speed_mps: 4.0
+max_horizontal_accel_mps2: 4.5
+checkpoint_freq: 250000
+curriculum:
+  - name: obstacle_course
+    fraction: 1.0

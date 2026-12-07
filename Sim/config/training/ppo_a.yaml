@@ -1,0 +1,39 @@
+# Task A PPO training profile: dual-team (red/blue) static waypoint & obstacle avoidance.
+profile: a_v1
+env_config: config/missions/a_nav.yaml
+algo: PPO
+policy: MlpPolicy
+sim_device: cpu
+ppo_device: cpu
+team: auto
+n_envs: 1
+seed: 0
+total_timesteps: 200000
+learning_rate: 0.0003
+gamma: 0.99
+rollout_steps: 1024
+batch_size: 128
+n_epochs: 10
+net_arch: [128, 128]
+tensorboard_log: runs/ppo_a/tensorboard
+checkpoint_freq: 25000
+max_speed_mps: 3.0
+max_horizontal_accel_mps2: 2.5
+curriculum:
+  - name: clear_short
+    fraction: 0.25
+    notes: "dock takeoff and short open-midfield waypoints on both blue/red sides"
+  - name: midfield_gantry
+    fraction: 0.35
+    notes: "mid-range navigation around central gantry and outposts"
+  - name: full_arena
+    fraction: 0.40
+    notes: "cross-field static obstacle avoidance from dock to opposite arena half"
+evaluation:
+  episodes: 20
+  metrics:
+    - arrived_rate
+    - crash_rate
+    - timeout_rate
+    - protection_intervention_rate
+    - mean_waypoint_distance_m

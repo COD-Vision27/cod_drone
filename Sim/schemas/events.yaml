@@ -1,0 +1,41 @@
+# Normative event envelope and event types.
+schema: events
+version: 1
+status: draft
+envelope:
+  required: [episode_id, t_s, frame_id, task, phase, mode, event, payload, config_hash, schema_id, policy_hash]
+  optional: [asset_hashes, protection_reason]
+  notes: "payload is a mapping; its required keys are listed per event type below"
+types:
+  TAKEOFF_COMPLETE: {payload: [time_s, position_world, fc_mode]}
+  RECOGNITION_CONFIRMED: {payload: [plate_id, team, confidence, capture_time_s, relative_pose]}
+  RECOGNITION_REJECTED: {payload: [reason, candidate_id, confidence, capture_time_s]}
+  STRIKE_WINDOW_OPEN: {payload: [mode, geometry, pose_health]}
+  STRIKE_WINDOW_CLOSE: {payload: [reason]}
+  STRIKE_CONTACT: {payload: [relative_velocity, normal_speed, incidence_angle, contact_point, impulse]}
+  STRIKE_VALID: {payload: [v_min_mps, incidence_max_deg]}
+  STRIKE_INVALID: {payload: [failed_checks, measured_speed, measured_incidence]}
+  DART_DETECTED: {payload: [range_m, bearing_rad, capture_time_s, confidence]}
+  DART_CONTACT: {payload: [relative_velocity, side_ratio, contact_normal, pre_contact_hover_s]}
+  DART_DEFLECTED: {payload: [plate_miss_distance_m, direction_change_rad, time_s]}
+  PLATE_HIT: {payload: [hit_point, time_s, speed_mps]}
+  RECOVERY_OK: {payload: [recovery_time_s, attitude, vio_state]}
+  RECOVERY_FAILED: {payload: [reason, attitude, vio_state]}
+  RETURN_REACHED: {payload: [position_error_m, speed_mps, duration_s]}
+  LANDED: {payload: [position_error_m, touchdown_time_s]}
+  VIOLATION_HEADON: {payload: [side_ratio, relative_velocity, contact_normal]}
+  VIOLATION_WAIT: {payload: [hover_time_s, line_distance_m, speed_mps]}
+  ABORT: {payload: [reason, phase]}
+  DEADLINE_EXCEEDED: {payload: [deadline, phase]}
+  TIME_LIMIT: {payload: [limit_s, phase]}
+  TRAIN_STEP_LIMIT: {payload: [limit_steps, phase]}
+  TASK_COMPLETE: {payload: [task, time_s]}
+  CRASH: {payload: [impact_speed, contact_point]}
+  OUT_OF_BOUNDS: {payload: [position_world, boundary]}
+  POSE_LOST: {payload: [reason, age_s]}
+  WRONG_TARGET: {payload: [confirmed_id, expected_id]}
+  DART_HIT_PLATE: {payload: [hit_point, time_s, speed_mps]}
+termination:
+  terminated: [TASK_COMPLETE, CRASH, OUT_OF_BOUNDS, POSE_LOST, WRONG_TARGET, STRIKE_INVALID, DART_HIT_PLATE, RECOVERY_FAILED, ABORT, DEADLINE_EXCEEDED]
+  truncated: [TIME_LIMIT, TRAIN_STEP_LIMIT]
+  notes: "A uses TIME_LIMIT as truncation and records timeout separately in evaluation; B/C task deadlines use DEADLINE_EXCEEDED as failure."

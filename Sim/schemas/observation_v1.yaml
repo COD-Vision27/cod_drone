@@ -1,0 +1,111 @@
+# Normative observation contract v1 (frozen).
+# Source of truth for the 100-dim FP32 policy input.
+schema: observation_v1
+version: 1
+status: frozen
+dtype: float32
+size: 100
+frame: bh
+conventions:
+  frame: "B_h: heading-aligned horizontal frame; x forward, y left, z up; angles in radians"
+  packing: "indices are inclusive; values are packed in ascending index order"
+  scaling: "divide by scale, then clip to the listed interval"
+  invalid: "invalid scalar = 0; invalid mask = 0; NaN/Inf rejected"
+  masks: "validity indices are 0/1; confidence/age are clipped to [0,1]"
+segments:
+  - name: target
+    range: [0, 3]
+    count: 4
+    frame: bh
+    description: "designated waypoint relative vector and horizontal distance"
+    fields:
+      - {name: target_forward_m, offset: 0, count: 1, unit: m, scale: 5.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: target_left_m, offset: 1, count: 1, unit: m, scale: 5.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: target_up_m, offset: 2, count: 1, unit: m, scale: 2.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: target_horizontal_distance_m, offset: 3, count: 1, unit: m, scale: 5.0, clip: [0.0, 1.0], invalid: 0.0}
+
+  - name: ego_motion
+    range: [4, 12]
+    count: 9
+    frame: bh
+    description: "filtered velocity, unit gravity in body, body angular rate"
+    fields:
+      - {name: velocity_bh_forward_mps, offset: 0, count: 1, unit: m/s, scale: 3.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: velocity_bh_left_mps, offset: 1, count: 1, unit: m/s, scale: 3.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: velocity_bh_up_mps, offset: 2, count: 1, unit: m/s, scale: 3.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: gravity_body_x, offset: 3, count: 1, unit: unit, scale: 1.0, clip: [-1.0, 1.0], frame: body, invalid: 0.0}
+      - {name: gravity_body_y, offset: 4, count: 1, unit: unit, scale: 1.0, clip: [-1.0, 1.0], frame: body, invalid: 0.0}
+      - {name: gravity_body_z, offset: 5, count: 1, unit: unit, scale: 1.0, clip: [-1.0, 1.0], frame: body, invalid: 0.0}
+      - {name: angular_velocity_body_x_rad_s, offset: 6, count: 1, unit: rad/s, scale: 4.0, clip: [-1.0, 1.0], frame: body, invalid: 0.0}
+      - {name: angular_velocity_body_y_rad_s, offset: 7, count: 1, unit: rad/s, scale: 4.0, clip: [-1.0, 1.0], frame: body, invalid: 0.0}
+      - {name: angular_velocity_body_z_rad_s, offset: 8, count: 1, unit: rad/s, scale: 4.0, clip: [-1.0, 1.0], frame: body, invalid: 0.0}
+
+  - name: height
+    range: [13, 14]
+    count: 2
+    description: "height above ground from down ToF or trusted FC estimate, plus vertical speed"
+    fields:
+      - {name: height_agl_m, offset: 0, count: 1, unit: m, scale: 2.0, clip: [0.0, 1.0], frame: agl, invalid: 0.0}
+      - {name: vertical_velocity_world_mps, offset: 1, count: 1, unit: m/s, scale: 1.0, clip: [-1.0, 1.0], frame: world, invalid: 0.0}
+
+  - name: executed_actions
+    range: [15, 20]
+    count: 6
+    frame: bh
+    description: "last two executed actions after safety-gate intervention; older action first"
+    fields:
+      - {name: action_prev2_forward, offset: 0, count: 1, unit: normalized, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: action_prev2_left, offset: 1, count: 1, unit: normalized, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: action_prev2_yaw, offset: 2, count: 1, unit: normalized, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: action_prev1_forward, offset: 3, count: 1, unit: normalized, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: action_prev1_left, offset: 4, count: 1, unit: normalized, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+      - {name: action_prev1_yaw, offset: 5, count: 1, unit: normalized, scale: 1.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: health
+    range: [21, 25]
+    count: 5
+    description: "pose/depth/height validity and pose/depth age"
+    fields:
+      - {name: pose_valid, offset: 0, count: 1, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: depth_valid, offset: 1, count: 1, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: height_valid, offset: 2, count: 1, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: pose_age_s, offset: 3, count: 1, unit: s, scale: 0.25, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: depth_age_s, offset: 4, count: 1, unit: s, scale: 0.25, clip: [0.0, 1.0], invalid: 0.0}
+
+  - name: precision
+    range: [26, 27]
+    count: 2
+    description: "FC position/velocity precision; use a conservative upper bound if unknown"
+    fields:
+      - {name: fc_position_precision_m, offset: 0, count: 1, unit: m, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+      - {name: fc_velocity_precision_mps, offset: 1, count: 1, unit: m/s, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+
+  - name: sector_distances
+    range: [28, 51]
+    count: 24
+    frame: bh
+    description: "12 azimuth x 2 height bands; low band 28-39, high band 40-51; each band right to left"
+    fields:
+      - {name: sector_distance_m, offset: 0, count: 24, unit: m, scale: 3.0, clip: [0.0, 1.0], invalid: 0.0}
+
+  - name: sector_valid
+    range: [52, 75]
+    count: 24
+    description: "validity for sector_distances; 0 means no evidence"
+    fields:
+      - {name: sector_valid, offset: 0, count: 24, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}
+
+  - name: closure_speeds
+    range: [76, 87]
+    count: 12
+    frame: bh
+    description: "12 horizontal azimuth closure speeds after self-motion compensation; approaching positive"
+    fields:
+      - {name: closure_speed_mps, offset: 0, count: 12, unit: m/s, scale: 3.0, clip: [-1.0, 1.0], invalid: 0.0}
+
+  - name: closure_valid
+    range: [88, 99]
+    count: 12
+    description: "validity for closure_speeds; 0 means no stable match"
+    fields:
+      - {name: closure_valid, offset: 0, count: 12, unit: bool, scale: 1.0, clip: [0.0, 1.0], invalid: 0.0}

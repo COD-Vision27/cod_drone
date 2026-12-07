@@ -1,0 +1,5 @@
+# Nominal parameters for software integration. Calibrated hardware values belong in micro150.yaml.
+propulsion:
+  max_thrust_n: 0.70
+  reaction_torque_per_thrust_m: 0.006
+  motor_time_constant_s: 0.025

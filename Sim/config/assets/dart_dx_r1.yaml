@@ -1,0 +1,15 @@
+# 笃行 2026 国赛版制导镖（飞行镖体，不含发射触发装置）。路径相对本文件。
+usd_path: ../assets/dart_dx_r1/dart_dx_r1.usdc
+expected_mass_kg: 0.300  # 实称约 300 g；USD MassAPI 已写入 0.3 kg，惯量由凸包近似
+
+# 飞行镖体几何（精确包围盒，米）。+X 机头，+Y 左，+Z 上，原点为体积质心。
+dimensions_m:
+  length: 0.19400
+  span: 0.10783
+  height: 0.10783
+
+# 源资产信息。STEP 源文件未入库。
+source:
+  step: DX_R1(国赛版本).STEP
+  variants_analyzed: [DX_R1, DX_K1, DX_S2, CL_1]
+  trigger_device_excluded: RoboMaster 飞镖触发装置2

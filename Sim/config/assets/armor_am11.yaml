@@ -1,0 +1,21 @@
+asset: armor_am11
+size_class: large
+usd_path: assets/armor_am11/armor_am11.usdc
+mesh: assets/armor_am11/meshes/armor_am11.stl
+dimensions_m:
+  width: 0.235
+  height: 0.127
+  depth: 0.019
+  hit_rect: [0.230, 0.127]
+light_bar:
+  length_m: 0.056
+  center_distance_m: 0.230
+variants:
+  team: [red, blue]
+  digit: [1, 2, 3, 4, 5]
+frame:
+  normal: "+X"
+  width: "+Y"
+  height: "+Z"
+  origin: "face center"
+source: AM11-STEP.STEP

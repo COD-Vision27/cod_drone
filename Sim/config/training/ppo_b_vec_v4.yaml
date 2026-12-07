@@ -1,0 +1,32 @@
+# Task B PPO v4: true RMUC2027 base UAV slanted armor (z=1.075m, below dart target at z=1.325m)
+# + fast 4 m/s return + downward visual-marker landing with marker-loss guard & physical dock contact confirmation.
+profile: b_vec_v4
+env_config: config/missions/b_strike.yaml
+obs_schema: observation_v2_vel5
+sim_device: cuda:0
+ppo_device: cuda:0
+vec_single_process: true
+team: auto
+n_envs: 64
+seed: 41
+total_timesteps: 1400000
+rollout_steps: 256
+batch_size: 512
+n_epochs: 10
+learning_rate: 0.0001
+lr_schedule: linear
+lr_min_fraction: 0.25
+init_action_std: 0.18
+ent_coef: 0.0008
+gamma: 0.99
+net_arch: [256, 256]
+max_speed_mps: 4.0
+max_horizontal_accel_mps2: 4.5
+checkpoint_freq: 350000
+curriculum:
+  - name: mixed_early
+    fraction: 0.25
+    notes: "50% strike_align + 20% midfield_strike + 30% full_mission on true base UAV slanted armor (z=1.075m)"
+  - name: mixed_b
+    fraction: 0.75
+    notes: "60% full_mission + 20% midfield_strike + 20% strike_align with physical dock touchdown & marker-loss safety"
