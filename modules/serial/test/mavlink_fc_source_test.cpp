@@ -32,13 +32,23 @@ const char* KindName(airplan::core::SampleKind kind) {
 }  // namespace
 
 int main(int argc, char* argv[]) try {
-    if (argc < 2 || argc > 3) {
-        std::cerr << "用法: mavlink_fc_source_test <serial.yaml> [监听秒数，默认 5]\n";
+    if (argc < 2 || argc > 4) {
+        std::cerr << "用法: mavlink_fc_source_test <serial.yaml> [监听秒数，默认 5] [--tx-check]\n";
         return 2;
     }
 
+    bool tx_check = false;
+    if (argc == 4) {
+        if (std::string(argv[3]) != "--tx-check") {
+            std::cerr << "未知参数: " << argv[3] << "\n"
+                      << "用法: mavlink_fc_source_test <serial.yaml> [监听秒数，默认 5] [--tx-check]\n";
+            return 2;
+        }
+        tx_check = true;
+    }
+
     int duration_s = 5;
-    if (argc == 3) {
+    if (argc >= 3) {
         duration_s = std::stoi(argv[2]);
         if (duration_s <= 0) {
             throw std::invalid_argument("监听秒数必须为正整数");
@@ -65,14 +75,27 @@ int main(int argc, char* argv[]) try {
     std::atomic<std::uint64_t> feedback_count{0};
     std::atomic<std::uint64_t> imu_count{0};
     std::atomic<std::uint64_t> range_count{0};
+    std::atomic<bool> stream_requested{false};
 
     // 3. 启动真实串口后台读取线程：收到 MAVLink 2.0 报文后自动转成标准 SourceSample 回调到这里。
     std::cout << "2. 打开真实串口并开始监听 " << duration_s << " 秒（可按 Ctrl+C 提前结束）...\n";
+    if (tx_check) {
+        std::cout << "   已启用 --tx-check：收到首个飞控报文后请求 SCALED_IMU/EKF_STATUS_REPORT 流。\n";
+    }
     fc_source.Start([&](airplan::core::SourceSample sample) {
         std::visit(
             [&](const auto& msg) {
                 using T = std::decay_t<decltype(msg)>;
                 if constexpr (std::is_same_v<T, airplan::core::FlightControllerFeedback>) {
+                    if (tx_check && !stream_requested.exchange(true, std::memory_order_acq_rel)) {
+                        const bool imu_ok = fc_source.RequestMessageInterval(
+                            mavlink::common::msg::SCALED_IMU::MSG_ID, 50'000);
+                        const bool ekf_ok = fc_source.RequestMessageInterval(
+                            mavlink::ardupilotmega::msg::EKF_STATUS_REPORT::MSG_ID, 200'000);
+                        std::cout << "   [TX] SET_MESSAGE_INTERVAL SCALED_IMU@20Hz="
+                                  << (imu_ok ? "sent" : "failed")
+                                  << " EKF_STATUS_REPORT@5Hz=" << (ekf_ok ? "sent" : "failed") << '\n';
+                    }
                     const auto n = feedback_count.fetch_add(1, std::memory_order_relaxed) + 1;
                     std::cout << "   [FC #" << n << "] mode=" << (msg.flight_mode ? *msg.flight_mode : "unknown")
                               << " armed=" << (msg.armed ? (*msg.armed ? "true" : "false") : "unknown")
@@ -132,7 +155,17 @@ int main(int argc, char* argv[]) try {
         return 1;
     }
 
-    std::cout << "4. 真实串口通信验证通过。\n";
+    if (tx_check) {
+        if (total_imu > 0) {
+            std::cout << "4. 发送方向验证通过：飞控收到 SET_MESSAGE_INTERVAL 请求并开始推送 SCALED_IMU。\n";
+        } else {
+            std::cerr << "4. 发送方向验证失败：未收到请求后的 SCALED_IMU。\n"
+                         "   检查飞控 SERIALx_PROTOCOL=2、MAVLink 签名设置、板子 TX 与飞控 RX 接线。\n";
+            return 1;
+        }
+    } else {
+        std::cout << "4. 真实串口通信验证通过。\n";
+    }
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "错误: " << error.what() << '\n';

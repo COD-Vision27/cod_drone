@@ -4,7 +4,8 @@
 
 | 阶段 | 状态 | 交付物 | 验收 |
 | --- | --- | --- | --- |
-| **SR12a 飞控 MAVLink 数据源（ArduCopter）**（2026-12-10） | 代码与编译完成，待接真串口实测 | `ardupilotmega` 方言、`MavlinkFlightControllerSource`、真实串口测试 `mavlink_fc_source_test` | 虚拟 PTY 测试与重复工具已移除；当前 `mavlink_fc_source_test <serial.yaml> [秒数]` 直接打开真实串口验证通信并更新 `StateEstimator` |
+| **SR12c 飞控指令下发：GUIDED 速度控制 + 发送方向验证**（2026-12-10） | 发送方向实机验证通过；速度控制编码通过，待实机 GUIDED 验证 | `VelocitySetpoint`、`SendVelocitySetpoint()`、`SetGuidedMode()`、`SetArmed()`、`RequestMessageInterval()`、`--tx-check`、`COMMAND_ACK` 日志、`mavlink_fc_source_unit_test` | `SET_MESSAGE_INTERVAL(511)` 实机获 `COMMAND_ACK result=0`，6 秒 `imu=107`（约 20 Hz）、`ekf_ok=true`；`SET_POSITION_TARGET_LOCAL_NED` 编码往返一致；实机速度需 EKF 位置估计、拆桨、10–50 Hz 连续发送 |
+| **SR12a 飞控 MAVLink 数据源（ArduCopter）**（2026-12-10） | 真串口通信已验证（`/dev/ttyS2` @ 500000，1 Hz HEARTBEAT） | `ardupilotmega` 方言、`MavlinkFlightControllerSource`、真实串口测试 `mavlink_fc_source_test` | 已实测收到 HEARTBEAT（STABILIZE、未解锁）；`serial.cpp` 已补 500000 波特率；`TIMESYNC` 已被抓到但尚未解析 |
 | **SR11 多流持久化与诊断导出**（2026-12-10） | 离线验收通过（已移除冗余 `pose_replay`） | `replay_source.{hpp,cpp}`（YAML 清单 + `blobs/` 二进制侧车）、`replay_diagnostics.{hpp,cpp}`、`multi_stream_replay_test` | 4 流（Pose/IMU/Range/Image）落盘重载与 13 次读取/CSV 逐字节一致，覆盖全部 7 类 `SourceSample` 往返、单流纯位姿无 `blobs/` 回归与路径穿越拦截，ASan/UBSan 通过 |
 | **SR11 内存多流回放**（2026-12-10） | 离线验收通过 | `core/clock.hpp`、`replay_source.{hpp,cpp}`、`sample_ingress.{hpp,cpp}`、`multi_stream_replay_test` | 双源合成与单 `ReplaySource` 回放的 6 条 IMU/位姿跨流及等时交付顺序、12 次事件间穿插读取、停发后过期、样本头保留与 `HostMonotonicClock` 接入均通过，ASan/UBSan 通过 |
 | **实机框架 SR11 单路原型**（2026-12-09） | 已由多流 `replay_source` 替代删除 | 原 `pose_replay` / `pose_replay_test`（已清理） | 历史单路 24 次读数验收留档；单流纯位姿文件回放已并入 `multi_stream_replay_test` 回归 |

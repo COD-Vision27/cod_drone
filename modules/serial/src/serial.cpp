@@ -179,6 +179,7 @@ namespace airplan::serial{
           case 115200: speed = B115200; return true;
           case 230400: speed = B230400; return true;
           case 460800: speed = B460800; return true;
+          case 500000: speed = B500000; return true;
           case 921600: speed = B921600; return true;
           default:     return false;
       }

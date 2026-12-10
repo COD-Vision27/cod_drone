@@ -302,3 +302,36 @@ build/modules/runtime/runtime_config_check config/runtime.yaml
 - 按用户要求移除虚拟 PTY 测试与重复的 `read_fc_mavlink`，将 `modules/serial/test/mavlink_fc_source_test.cpp` 改写为精简真实串口通信测试。
 - `cmake -S . -B build -DEigen3_DIR=/home/cocla009/tools/env/share/eigen3/cmake -DMAVLINK_DIALECT=ardupilotmega` 和 `cmake --build build --target mavlink_fc_source_test serial_test -j 4` 均以 `0` 退出。
 - 无参调用 `build/modules/serial/mavlink_fc_source_test` 打印用法并返回 `2`；无真实串口设备时运行 `build/modules/serial/mavlink_fc_source_test config/serial.yaml 2` 正常打印配置与 3 条声明流，在打开 `/dev/ttyUSB0` 失败时清晰报错并返回 `1`；`modules/serial/test/build/serial_test config/serial.yaml` 返回 `0`。
+
+## 30. SR12c GUIDED 速度指令编码与真串口回归（2026-12-10）
+
+```bash
+cmake -S . -B build
+cmake --build build --target mavlink_fc_source_unit_test mavlink_fc_source_test serial_test -j 4
+modules/serial/test/build/mavlink_fc_source_unit_test
+cd build && ./modules/serial/mavlink_fc_source_test ../config/serial.yaml 3
+```
+
+- 新增 `modules/serial/test/mavlink_fc_source_unit_test.cpp`，纯 CPU 验证 `EncodeVelocitySetpoint()`：
+  - `msgid=84 (SET_POSITION_TARGET_LOCAL_NED)`、发送者 `sysid/compid=255/191`、目标 `sysid/compid=1/1`；
+  - `body_frame=false` → `MAV_FRAME_LOCAL_NED`，纯速度 `type_mask=0x0DC7`，位置/偏航字段为零；
+  - `body_frame=true` + `yaw_rad=1.25` → `MAV_FRAME_BODY_OFFSET_NED`，`type_mask=0x09C7`，偏航按弧度编码；
+  - 零速度设定点编码为零；所有帧经 `mavlink_msg_to_send_buffer()` + `MavlinkParser` 往返解析成功。
+  - 运行输出 `MavlinkFlightControllerSource velocity encoding tests passed`，退出码 `0`。
+- `cmake -S . -B build` 重新配置与 `mavlink_fc_source_unit_test mavlink_fc_source_test serial_test` 编译均以 `0` 退出。
+- 真串口回归：`cd build && ./modules/serial/mavlink_fc_source_test ../config/serial.yaml 3` 在 `/dev/ttyS2` @ 500000 收到 3 个 HEARTBEAT（`mode=STABILIZE armed=false`），统计 `feedback=3 imu=0 range=0`，退出码 `0`。
+- 未执行实机解锁/切 GUIDED/速度发送；该回归只覆盖编码与既有接收链路。
+
+## 31. 飞控接收方向（伴飞计算机 → 飞控）实机验证（2026-12-10）
+
+```bash
+cmake --build build --target mavlink_fc_source_test -j 4
+cd build && ./modules/serial/mavlink_fc_source_test ../config/serial.yaml 6 --tx-check
+```
+
+- 新增 `--tx-check`：收到首个飞控报文后通过 `RequestMessageInterval()` 发送 `MAV_CMD_SET_MESSAGE_INTERVAL`（511），请求 `SCALED_IMU` 20 Hz 与 `EKF_STATUS_REPORT` 5 Hz。该命令无动作、不切模式、不解锁、不发速度。
+- 实测 `/dev/ttyS2` @ 500000：
+  - 收到 2 条 `COMMAND_ACK command=511 result=0`（`MAV_RESULT_ACCEPTED`），证明飞控收到并接受板子发送的命令；
+  - 6 秒统计 `feedback=37 imu=107 range=251`，IMU 约 20 Hz，`ekf_ok=true`，说明飞控已按请求推送 `SCALED_IMU`/`EKF_STATUS_REPORT`；
+  - 退出码 `0`，输出“4. 发送方向验证通过：飞控收到 SET_MESSAGE_INTERVAL 请求并开始推送 SCALED_IMU”。
+- 结论：**接收方向与发送方向均已实机验证**；未执行解锁、GUIDED 切换或速度发送。

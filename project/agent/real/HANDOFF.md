@@ -19,21 +19,32 @@
   - 新增 `MavlinkFlightControllerSource`（`modules/serial/include/mavlink_fc_source.hpp`、`src/mavlink_fc_source.cpp`），实现 `core::DataSource`，提供 `fc.imu`（`SCALED_IMU` / `HIGHRES_IMU` → `ImuSample`，精确 `mG → m/s²`、`mrad/s → rad/s`，`capture_mono_ns` 在时钟未映射前显式保持 `std::nullopt`）、`fc.feedback`（`HEARTBEAT` 解码 ArduCopter `COPTER_MODE` 与 `SAFETY_ARMED`，融合 `EKF_STATUS_REPORT` 标志与方差健康状态）和可选 `fc.range`（`DISTANCE_SENSOR` cm → m 及 FRD 方向向量/越界与无效信号门控）；
   - 支持真串口后台读取线程（`open_serial_on_start = true`）与无硬件 `FeedBytes()` 两种模式；
   - `mavlink_fc_source_test` 已按用户要求简化为**真实串口通信验证程序**（移除虚拟 PTY 测试与重复的 `read_fc_mavlink`），4 步清晰展示“读 `serial.yaml` → 创建 `MavlinkFlightControllerSource` 并查看 `Capabilities()` → 打开真实串口监听 `HEARTBEAT`/`EKF`/`IMU`/`RANGE` 并更新 `StateEstimator` → 停止回收线程并汇总收包结果”。
+- **真串口已定位并打通**：ArduCopter 接在 `/dev/ttyS2`（UART2，PB0/PB1），500000 波特率；`config/serial.yaml` 已改为该设备，`serial.cpp` 已补 `B500000`。2026-12-10 实测 1 Hz `HEARTBEAT`（STABILIZE、未解锁）通过，原始抓包另见约 1 帧/6 s 的 `TIMESYNC`（尚未解析）。
+- **SR12c 飞控指令下发（GUIDED 速度控制）已实现**（测试记录第 30 节）：
+  - `MavlinkFlightControllerSource` 新增 `VelocitySetpoint`、`SendVelocitySetpoint()`、`SetGuidedMode()`、`SetArmed()`；
+  - 速度指令使用 `SET_POSITION_TARGET_LOCAL_NED`（msgid 84），纯速度 `type_mask = 0x0DC7`（带偏航 `0x09C7`），`LOCAL_NED` 或 `BODY_OFFSET_NED` 坐标系，需 10–50 Hz 连续发送；
+  - 发送身份默认 `sender_system_id=255`、`sender_component_id=191`，目标自动使用心跳学到的飞控 `sysid`、`compid=1`；写串口与 `Stop()` 共用 `write_mutex_`；
+  - `COMMAND_ACK` 已接入日志；`mavlink_fc_source_unit_test` 通过纯 CPU 往返解析验证编码。
+- **飞控接收方向已实机验证**：`mavlink_fc_source_test <serial.yaml> <秒数> --tx-check` 会在收到首个飞控报文后请求 `SCALED_IMU`/`EKF_STATUS_REPORT` 流；2026-12-10 实测收到 `COMMAND_ACK(511, result=0)`，6 秒 `imu=107`（约 20 Hz）、`ekf_ok=true`，证明飞控确实收到并处理板子发送的数据。该模式不切模式、不解锁、不发速度。
 - 实机外参待标定。
 
-## 下一步：实机飞控串口实测 / TideSense 数据源接入
+## 下一步：GUIDED 速度实机验证 / TideSense 数据源接入
 
-1. 接上 ArduCopter 飞控并按实际设备修改 `config/serial.yaml`（如 `/dev/ttyACM0` 或 `/dev/ttyUSB0`、波特率）后，直接运行：
-   `build/modules/serial/mavlink_fc_source_test config/serial.yaml 5`
-2. 通信验证通过后，再按需推进 TideSense VIO `DataSource`（SR12b）、飞控时钟映射（`TIMESYNC`）或 MAVLink 指令下发。
+1. 台架**拆桨**，确认飞控 EKF 有位置/速度估计（GPS 或 VIO）；否则 GUIDED/解锁会被拒。
+2. 用 `SetGuidedMode()` → `SetArmed(true)` → 以 20 Hz 持续 `SendVelocitySetpoint()` 做小速度验证；停止发送后飞控会在 `GUID_TIMEOUT`（默认 3 s）刹停。
+3. 再看 `COMMAND_ACK` 日志与心跳中的 `mode=GUIDED armed=true`，并推进 TideSense VIO `DataSource`（SR12b）或飞控时钟映射（`TIMESYNC`）。
 
 ## 目前的回归入口
 
 ```bash
 cmake -S . -B build -DEigen3_DIR=/home/cocla009/tools/env/share/eigen3/cmake -DMAVLINK_DIALECT=ardupilotmega
-cmake --build build --target mavlink_fc_source_test serial_test multi_stream_replay_test sample_routing_test runtime_config_check environment_observer_test state_estimator_test planning_control_test -j 4
+cmake --build build --target mavlink_fc_source_test mavlink_fc_source_unit_test serial_test multi_stream_replay_test sample_routing_test runtime_config_check environment_observer_test state_estimator_test planning_control_test -j 4
+# 纯 CPU 速度指令编码回归：
+modules/serial/test/build/mavlink_fc_source_unit_test
 # 接上真实 ArduCopter 飞控串口后运行（默认监听 5 秒）：
 build/modules/serial/mavlink_fc_source_test config/serial.yaml 5
+# 同时验证发送方向（请求 IMU/EKF 流，不切模式/不解锁/不发速度）：
+build/modules/serial/mavlink_fc_source_test config/serial.yaml 6 --tx-check
 modules/serial/test/build/serial_test config/serial.yaml
 build/modules/replay/multi_stream_replay_test modules/replay/test/multi_stream_synthetic.yaml modules/replay/test/multi_stream_replay.yaml build/multi_stream_replay_demo
 build/modules/runtime/sample_routing_test modules/runtime/test/sample_routing_one_to_one.yaml modules/runtime/test/sample_routing_two_sources.yaml

@@ -18,6 +18,19 @@ constexpr double kCmToMeters = 0.01;
 constexpr std::int64_t kNsPerMs = 1'000'000LL;
 constexpr std::int64_t kNsPerUs = 1'000LL;
 
+// SET_POSITION_TARGET_LOCAL_NED type_mask bits (1 = ignore dimension).
+constexpr std::uint16_t kIgnorePositionMask = 0x0007;       // bits 0-2
+constexpr std::uint16_t kIgnoreAccelerationMask = 0x01C0;   // bits 6-8
+constexpr std::uint16_t kIgnoreYawMask = 0x0400;            // bit 10
+constexpr std::uint16_t kIgnoreYawRateMask = 0x0800;        // bit 11
+
+std::uint32_t HostBootMilliseconds() {
+    return static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
 std::optional<std::int64_t> MicrosecondsToNs(std::uint64_t time_usec) {
     constexpr auto kMaxUsec = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() / kNsPerUs);
     if (time_usec > kMaxUsec) {
@@ -118,6 +131,7 @@ void MavlinkFlightControllerSource::Start(SampleCallback on_sample) {
     imu_seq_ = 0;
     feedback_seq_ = 0;
     range_seq_ = 0;
+    peer_system_id_.store(1, std::memory_order_release);
     last_flight_mode_.reset();
     last_armed_.reset();
     last_estimator_healthy_.reset();
@@ -143,6 +157,8 @@ void MavlinkFlightControllerSource::Stop() {
         reader_thread_.join();
     }
     if (serial_) {
+        // Wait for an in-flight SendPacket() before invalidating the port.
+        std::lock_guard<std::mutex> lock(write_mutex_);
         serial_->close();
         serial_.reset();
     }
@@ -187,6 +203,140 @@ std::string MavlinkFlightControllerSource::DecodeArduCopterMode(std::uint32_t cu
         case Mode::TURTLE: return "TURTLE";
         default: return "COPTER_MODE_" + std::to_string(custom_mode);
     }
+}
+
+mavlink::mavlink_message_t MavlinkFlightControllerSource::EncodeVelocitySetpoint(
+    const VelocitySetpoint& setpoint,
+    std::uint32_t time_boot_ms,
+    std::uint8_t target_system,
+    std::uint8_t target_component,
+    std::uint8_t sender_system_id,
+    std::uint8_t sender_component_id) {
+    mavlink::common::msg::SET_POSITION_TARGET_LOCAL_NED msg{};
+    msg.time_boot_ms = time_boot_ms;
+    msg.target_system = target_system;
+    msg.target_component = target_component;
+    msg.coordinate_frame = static_cast<std::uint8_t>(
+        setpoint.body_frame ? mavlink::common::MAV_FRAME::BODY_OFFSET_NED
+                            : mavlink::common::MAV_FRAME::LOCAL_NED);
+
+    // Use velocity only; ignore position, acceleration, and yaw rate.
+    std::uint16_t type_mask = kIgnorePositionMask | kIgnoreAccelerationMask | kIgnoreYawRateMask;
+    if (setpoint.yaw_rad) {
+        msg.yaw = static_cast<float>(*setpoint.yaw_rad);
+        msg.yaw_rate = 0.0f;
+    } else {
+        type_mask |= kIgnoreYawMask;
+    }
+    msg.type_mask = type_mask;
+
+    msg.x = 0.0f;
+    msg.y = 0.0f;
+    msg.z = 0.0f;
+    msg.vx = static_cast<float>(setpoint.vx_mps);
+    msg.vy = static_cast<float>(setpoint.vy_mps);
+    msg.vz = static_cast<float>(setpoint.vz_mps);
+    msg.afx = 0.0f;
+    msg.afy = 0.0f;
+    msg.afz = 0.0f;
+
+    return msg.pack(sender_system_id, sender_component_id);
+}
+
+bool MavlinkFlightControllerSource::WritePacketLocked(const mavlink::mavlink_message_t& packet) {
+    std::array<std::uint8_t, MAVLINK_MAX_PACKET_LEN> buffer{};
+    const std::uint16_t len = mavlink::mavlink_msg_to_send_buffer(buffer.data(), &packet);
+    if (len == 0) {
+        return false;
+    }
+    if (!serial_->WriteAll(buffer.data(), len)) {
+        codlog::error("failed to write MAVLink frame to flight controller serial port");
+        return false;
+    }
+    return true;
+}
+
+bool MavlinkFlightControllerSource::SendMessage(const mavlink::Message& message) {
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    if (!serial_ || !running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    // Pack under the mutex: MAVLink's transmit sequence counter is shared state.
+    return WritePacketLocked(
+        message.pack(config_.sender_system_id, config_.sender_component_id));
+}
+
+bool MavlinkFlightControllerSource::SendCommandLong(std::uint8_t target_system,
+                                                    std::uint16_t command,
+                                                    float p1,
+                                                    float p2,
+                                                    float p3,
+                                                    float p4,
+                                                    float p5,
+                                                    float p6,
+                                                    float p7) {
+    mavlink::common::msg::COMMAND_LONG msg{};
+    msg.target_system = target_system;
+    msg.target_component = config_.target_component_id;
+    msg.command = command;
+    msg.confirmation = 0;
+    msg.param1 = p1;
+    msg.param2 = p2;
+    msg.param3 = p3;
+    msg.param4 = p4;
+    msg.param5 = p5;
+    msg.param6 = p6;
+    msg.param7 = p7;
+    return SendMessage(msg);
+}
+
+bool MavlinkFlightControllerSource::SendVelocitySetpoint(const VelocitySetpoint& setpoint) {
+    if (!std::isfinite(setpoint.vx_mps) || !std::isfinite(setpoint.vy_mps) ||
+        !std::isfinite(setpoint.vz_mps) ||
+        (setpoint.yaw_rad && !std::isfinite(*setpoint.yaw_rad))) {
+        codlog::error("refusing non-finite velocity setpoint");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    if (!serial_ || !running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    // Pack under the mutex: MAVLink's transmit sequence counter is shared state.
+    return WritePacketLocked(EncodeVelocitySetpoint(
+        setpoint,
+        HostBootMilliseconds(),
+        peer_system_id_.load(std::memory_order_acquire),
+        config_.target_component_id,
+        config_.sender_system_id,
+        config_.sender_component_id));
+}
+
+bool MavlinkFlightControllerSource::SetGuidedMode() {
+    const auto mode_flag =
+        static_cast<std::uint8_t>(mavlink::minimal::MAV_MODE_FLAG::CUSTOM_MODE_ENABLED);
+    const auto guided_mode =
+        static_cast<std::uint8_t>(mavlink::ardupilotmega::COPTER_MODE::GUIDED);
+    return SendCommandLong(peer_system_id_.load(std::memory_order_acquire),
+                           static_cast<std::uint16_t>(mavlink::ardupilotmega::MAV_CMD::DO_SET_MODE),
+                           static_cast<float>(mode_flag),
+                           static_cast<float>(guided_mode));
+}
+
+bool MavlinkFlightControllerSource::SetArmed(bool arm) {
+    return SendCommandLong(
+        peer_system_id_.load(std::memory_order_acquire),
+        static_cast<std::uint16_t>(mavlink::ardupilotmega::MAV_CMD::COMPONENT_ARM_DISARM),
+        arm ? 1.0f : 0.0f);
+}
+
+bool MavlinkFlightControllerSource::RequestMessageInterval(std::uint32_t message_id,
+                                                           std::uint32_t interval_us) {
+    return SendCommandLong(
+        peer_system_id_.load(std::memory_order_acquire),
+        static_cast<std::uint16_t>(mavlink::ardupilotmega::MAV_CMD::SET_MESSAGE_INTERVAL),
+        static_cast<float>(message_id),
+        static_cast<float>(interval_us));
 }
 
 void MavlinkFlightControllerSource::ReadLoop() {
@@ -238,6 +388,14 @@ void MavlinkFlightControllerSource::OnMavlinkMessage(const mavlink::mavlink_mess
                 HandleDistanceSensor(message, arrival_mono_ns);
             }
             break;
+        case mavlink::common::msg::COMMAND_ACK::MSG_ID: {
+            mavlink::common::msg::COMMAND_ACK ack{};
+            mavlink::MsgMap map(&message);
+            ack.deserialize(map);
+            codlog::info("FC COMMAND_ACK command=" + std::to_string(ack.command) +
+                         " result=" + std::to_string(ack.result));
+            break;
+        }
         default:
             break;
     }
@@ -253,6 +411,9 @@ void MavlinkFlightControllerSource::HandleHeartbeat(const mavlink::mavlink_messa
     if (hb.autopilot == static_cast<std::uint8_t>(mavlink::minimal::MAV_AUTOPILOT::INVALID)) {
         return;
     }
+
+    // Learn the autopilot sysid so outgoing commands target the actual vehicle.
+    peer_system_id_.store(static_cast<std::uint8_t>(message.sysid), std::memory_order_release);
 
     const bool armed = (hb.base_mode & static_cast<std::uint8_t>(mavlink::minimal::MAV_MODE_FLAG::SAFETY_ARMED)) != 0;
     last_armed_ = armed;

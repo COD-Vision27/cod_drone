@@ -50,3 +50,11 @@
 - `MavlinkFlightControllerSource` 实现 `core::DataSource`，从单条串口连接提供 `fc.imu`（`SCALED_IMU` 经 `1e-3 * 9.80665` 与 `1e-3` 转 SI，亦兼容 `HIGHRES_IMU`）、`fc.feedback`（`HEARTBEAT` 解码 `COPTER_MODE` 与 `SAFETY_ARMED`，结合 `EKF_STATUS_REPORT` 标志与 `< 0.8` 方差判健康，过滤 GCS/无效自动驾驶仪心跳与非目标 `sysid`）及可选 `fc.range`（`DISTANCE_SENSOR` cm → m 与 FRD 方向向量）。
 - 严格遵循 SR02/SR04 契约：未建立飞控到主机的时钟映射（`TIMESYNC`）前，`capture_mono_ns` 显式保留 `std::nullopt` 而非伪造等于 `arrival_mono_ns`；未明确上报的 `rc_override_active` 显式保留 `std::nullopt`。
 - 同时提供真串口后台线程（`open_serial_on_start = true`，`Stop()` 回收线程保证停发后返回）与无硬件 `FeedBytes()` 入口，便于确定性单测、PTY 伪终端集成测试与实机复用。
+
+## ADR-021 飞控速度指令采用 GUIDED + `SET_POSITION_TARGET_LOCAL_NED`
+
+- 伴飞计算机对飞控的速度控制走 ArduPilot GUIDED 模式：`SetGuidedMode()` 用 `MAV_CMD_DO_SET_MODE`（`param1=MAV_MODE_FLAG_CUSTOM_MODE_ENABLED`，`param2=COPTER_MODE::GUIDED=4`）切模式，`SetArmed()` 用 `MAV_CMD_COMPONENT_ARM_DISARM`（`param2=0` 保留正常预检），然后以 10–50 Hz 连续发送 `SET_POSITION_TARGET_LOCAL_NED`（msgid 84）。
+- 纯速度控制使用 `type_mask=0x0DC7`（忽略位置/加速度/偏航/偏航速率）；需要同时控偏航时使用 `0x09C7` 并填写 `yaw`。坐标系 `MAV_FRAME_LOCAL_NED`（北/东/下）或 `MAV_FRAME_BODY_OFFSET_NED`（前/右/下），NED 下 `vz` 为正表示下降。
+- 目标 ID 从收到的合法自动驾驶仪 `HEARTBEAT` 学习 `sysid`，`target_component=1`；本机发送身份默认 `sysid=255`、`compid=191`（`MAV_COMP_ID_ONBOARD_COMPUTER`），均可在 `MavlinkFlightControllerConfig` 覆盖。`SET_POSITION_TARGET_LOCAL_NED` 是 target 报文、没有 ACK，因此用 `COMMAND_ACK` 验证模式/解锁命令，用心跳 `mode/armed` 与实机运动验证速度控制。
+- 速度指令按 `GUID_TIMEOUT`（默认 3 s）超时刹停，调用方必须持续发送；GUIDED 需要 EKF 位置/速度估计（GPS 或 VIO），台架测试必须拆桨。发送路径与 `Stop()` 共用 `write_mutex_`，避免关闭串口与在途写冲突。
+- 为纯 CPU 回归，编码逻辑抽成公开静态函数 `EncodeVelocitySetpoint()`，`mavlink_fc_source_unit_test` 不打开真实串口、通过 `mavlink_msg_to_send_buffer()` + `MavlinkParser` 往返校验 msgid、坐标系、`type_mask` 与速度/偏航字段。
