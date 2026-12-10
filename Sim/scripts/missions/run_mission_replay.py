@@ -51,34 +51,191 @@ def _build_policy_fn(args, config_task):
     raise ValueError(f"Unsupported task {config_task!r}")
 
 
-def _set_viewport_camera(flight_env: Any, view_mode: int, session) -> None:
-    """Switch the active viewport camera: Chase (1), Top-Down (2), Arena/Plate (3), or FPV (4)."""
-    if flight_env is None or not hasattr(flight_env, "sim"):
-        return
+def _read_kit_camera_eye(flight_env: Any) -> tuple[float, float, float] | None:
+    """Read current Kit viewport camera eye position so manual mouse drags can cleanly take over."""
     try:
-        snap = session._build_snapshot()
-        px, py, pz = snap.position_m
-        yaw = snap.yaw_rad
-        if view_mode == 1:
-            eye = (px - 2.6 * math.cos(yaw), py - 2.6 * math.sin(yaw), pz + 1.15)
-            target = (px + 1.2 * math.cos(yaw), py + 1.2 * math.sin(yaw), pz)
-        elif view_mode == 2:
-            eye = (px, py - 0.01, 14.5)
-            target = (px, py, 1.5)
-        elif view_mode == 4:
-            eye = (px + 0.08 * math.cos(yaw), py + 0.08 * math.sin(yaw), pz + 0.04)
-            target = (px + 3.0 * math.cos(yaw), py + 3.0 * math.sin(yaw), pz + 0.02)
-        else:
-            if session.config.plate is not None:
-                pp = session.config.plate.pose.position_m
-                target = (float(pp[0]), float(pp[1]), float(pp[2]))
-                eye = (0.0, -7.5, 5.2)
-            else:
-                eye = (0.0, -11.5, 9.0)
-                target = (0.0, 0.0, 1.5)
-        flight_env.sim.set_camera_view(eye=eye, target=target)
+        sim = getattr(flight_env, "sim", None)
+        if sim is None:
+            return None
+        for viz in getattr(sim, "_visualizers", ()):
+            vp_api = getattr(viz, "_viewport_api", None)
+            if vp_api is None:
+                continue
+            from omni.kit.viewport.utility.camera_state import ViewportCameraState
+
+            cam_path = vp_api.get_active_camera() or "/OmniverseKit_Persp"
+            pos = ViewportCameraState(cam_path, vp_api).position_world
+            return (float(pos[0]), float(pos[1]), float(pos[2]))
     except Exception:
-        return
+        return None
+    return None
+
+
+class _SmoothReplayCamera:
+    """Smooth auto-moving viewport camera with dual-target Auto-Director & mouse-drag takeover.
+
+    Modes:
+      0: Auto-Director (default) — smoothly follows drone, automatically pans & pulls back to
+         frame drone + incoming dart + protected base simultaneously during Task C engagement,
+         never whips on drone roll/pitch/yaw spin, and yields automatically when mouse-dragged.
+      1: Smooth Chase — yaw-smoothed 3rd-person follow behind the drone.
+      2: Top-Down — overhead tracking view.
+      3: Arena — fixed wide tactical overview.
+      4: FPV — nose-mounted first-person view.
+    """
+
+    def __init__(self) -> None:
+        self._eye: tuple[float, float, float] | None = None
+        self._target: tuple[float, float, float] | None = None
+        self._smooth_yaw: float | None = None
+        self._last_written_eye: tuple[float, float, float] | None = None
+        self._warned_error: bool = False
+
+    def reset_smoothing(self) -> None:
+        self._eye = None
+        self._target = None
+        self._smooth_yaw = None
+        self._last_written_eye = None
+
+    def user_dragged_camera(self, flight_env: Any) -> bool:
+        """Return True if the user manually moved/orbited/zoomed the Kit viewport camera."""
+        if self._last_written_eye is None:
+            return False
+        cur_eye = _read_kit_camera_eye(flight_env)
+        if cur_eye is None:
+            return False
+        dx = cur_eye[0] - self._last_written_eye[0]
+        dy = cur_eye[1] - self._last_written_eye[1]
+        dz = cur_eye[2] - self._last_written_eye[2]
+        return math.sqrt(dx * dx + dy * dy + dz * dz) > 0.14
+
+    def _desired_pose(
+        self, view_mode: int, session, snap
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        px, py, pz = snap.position_m
+        yaw = float(snap.yaw_rad)
+        if self._smooth_yaw is None:
+            self._smooth_yaw = yaw
+        else:
+            dyaw = math.atan2(math.sin(yaw - self._smooth_yaw), math.cos(yaw - self._smooth_yaw))
+            self._smooth_yaw += 0.10 * dyaw
+
+        if view_mode == 0:
+            # Mode 0: Auto-Director (world-stable smooth tracking + dual-target framing)
+            plate_pos = (
+                tuple(float(v) for v in session.config.plate.pose.position_m)
+                if session.config.plate is not None
+                else None
+            )
+            if (
+                snap.task == "C"
+                and snap.dart_launched
+                and snap.dart_position_world is not None
+                and snap.phase in ("SEARCH", "DETECT", "TRACK", "INTERCEPT", "STRIKE", "VERIFY")
+            ):
+                dx_d, dy_d, dz_d = snap.dart_position_world
+                if plate_pos is not None:
+                    tx = 0.50 * px + 0.35 * dx_d + 0.15 * plate_pos[0]
+                    ty = 0.50 * py + 0.35 * dy_d + 0.15 * plate_pos[1]
+                    tz = 0.50 * pz + 0.35 * dz_d + 0.15 * plate_pos[2]
+                else:
+                    tx = 0.55 * px + 0.45 * dx_d
+                    ty = 0.55 * py + 0.45 * dy_d
+                    tz = 0.55 * pz + 0.45 * dz_d
+                sep = math.sqrt((dx_d - px) ** 2 + (dy_d - py) ** 2 + (dz_d - pz) ** 2)
+                dist = max(5.2, min(14.5, 0.72 * sep + 4.0))
+                # Broadside viewing angle perpendicular to the dart-to-base line (always clear of walls)
+                ref_x = (plate_pos[0] - dx_d) if plate_pos is not None else (px - dx_d)
+                ref_y = (plate_pos[1] - dy_d) if plate_pos is not None else (py - dy_d)
+                rn = math.hypot(ref_x, ref_y)
+                if rn > 0.2:
+                    # Prefer viewing from the -Y spectator side for blue and +Y for red
+                    sx, sy = -ref_y / rn, ref_x / rn
+                    if (snap.team == "blue" and sy > 0.0) or (snap.team == "red" and sy < 0.0):
+                        sx, sy = -sx, -sy
+                else:
+                    sx, sy = (0.0, -1.0) if snap.team == "blue" else (0.0, 1.0)
+                ex = tx + dist * sx - 0.18 * dist * (ref_x / max(rn, 1.0))
+                ey = ty + dist * sy - 0.18 * dist * (ref_y / max(rn, 1.0))
+                ez = max(2.8, min(9.8, tz + 0.24 * dist + 0.9))
+                return (ex, ey, ez), (tx, ty, tz)
+
+            if (
+                snap.task == "B"
+                and plate_pos is not None
+                and snap.phase in ("OBSERVE", "STRIKE", "RECOVER")
+            ):
+                tx = 0.60 * px + 0.40 * plate_pos[0]
+                ty = 0.60 * py + 0.40 * plate_pos[1]
+                tz = 0.60 * pz + 0.40 * plate_pos[2]
+                side_y = -4.2 if snap.team == "blue" else 4.2
+                return (tx + (2.0 if snap.team == "blue" else -2.0), ty + side_y, max(2.4, tz + 1.8)), (tx, ty, tz)
+
+            # Default smooth world-aligned 3/4 follow (never spins when drone rotates/recovers)
+            side_sign = -1.0 if snap.team == "blue" else 1.0
+            back_sign = -1.0 if snap.team == "blue" else 1.0
+            return (px + 2.8 * back_sign, py + 3.4 * side_sign, max(2.2, pz + 1.85)), (px, py, pz)
+
+        if view_mode == 1:
+            sy = self._smooth_yaw
+            return (px - 2.8 * math.cos(sy), py - 2.8 * math.sin(sy), pz + 1.25), (
+                px + 1.2 * math.cos(sy),
+                py + 1.2 * math.sin(sy),
+                pz,
+            )
+        if view_mode == 2:
+            if snap.dart_launched and snap.dart_position_world is not None and snap.phase in ("DETECT", "TRACK", "INTERCEPT", "STRIKE", "VERIFY"):
+                mx = 0.5 * (px + snap.dart_position_world[0])
+                my = 0.5 * (py + snap.dart_position_world[1])
+                return (mx, my - 0.01, 16.5), (mx, my, 2.5)
+            return (px, py - 0.01, 14.5), (px, py, 1.5)
+        if view_mode == 4:
+            return (px + 0.08 * math.cos(yaw), py + 0.08 * math.sin(yaw), pz + 0.04), (
+                px + 3.0 * math.cos(yaw),
+                py + 3.0 * math.sin(yaw),
+                pz + 0.02,
+            )
+        # Mode 3: Arena overview
+        if session.config.plate is not None:
+            pp = session.config.plate.pose.position_m
+            return (0.0, -9.5 if snap.team == "blue" else 9.5, 6.8), (
+                float(pp[0]) * 0.45,
+                float(pp[1]) * 0.45,
+                2.5,
+            )
+        return (0.0, -11.5, 9.0), (0.0, 0.0, 1.5)
+
+    def apply(
+        self,
+        flight_env: Any,
+        view_mode: int,
+        session,
+        snap=None,
+        *,
+        instant: bool = False,
+    ) -> None:
+        if flight_env is None or not hasattr(flight_env, "sim"):
+            return
+        try:
+            cur_snap = snap if snap is not None else session._build_snapshot()
+            des_eye, des_tgt = self._desired_pose(view_mode, session, cur_snap)
+            if instant or self._eye is None or self._target is None or view_mode in (3, 4):
+                self._eye = des_eye
+                self._target = des_tgt
+            else:
+                alpha = 0.16 if view_mode == 0 else 0.18
+                self._eye = tuple(
+                    self._eye[i] + alpha * (des_eye[i] - self._eye[i]) for i in range(3)
+                )
+                self._target = tuple(
+                    self._target[i] + alpha * (des_tgt[i] - self._target[i]) for i in range(3)
+                )
+            flight_env.sim.set_camera_view(eye=self._eye, target=self._target)
+            self._last_written_eye = self._eye
+        except Exception as exc:
+            if not self._warned_error:
+                print(f"[CAMERA WARNING] Failed to update viewport camera: {exc}", flush=True)
+                self._warned_error = True
 
 
 class _KitReplayOverlay:
@@ -101,8 +258,10 @@ class _KitReplayOverlay:
 
         self.session = session
         self.flight_env = flight_env
-        self._camera_mode = 1
+        self._cam = _SmoothReplayCamera()
+        self._camera_mode = 0
         self._follow_camera = True
+        self._slow_mo = False
         self._last_map_update_wall = 0.0
         self._image_provider = ui.ByteImageProvider()
         self._carb_input = carb.input
@@ -140,19 +299,22 @@ class _KitReplayOverlay:
                 with ui.HStack(height=28, spacing=4):
                     ui.Button("[Space] Pause/Resume", clicked_fn=self._request_toggle_pause)
                     ui.Button("[R] Reset", clicked_fn=self._request_reset)
+                    self._slowmo_btn = ui.Button(
+                        "[T] Speed: 1.0x",
+                        clicked_fn=self._on_toggle_slowmo,
+                    )
                     self._astar_btn = ui.Button(
                         f"A*: {'ON' if self.session.use_astar else 'OFF'}",
                         clicked_fn=self._on_toggle_astar,
                     )
 
                 with ui.HStack(height=28, spacing=4):
-                    ui.Button("[[] Z -0.1m", clicked_fn=lambda: self.session.adjust_target_z(-0.1))
-                    ui.Button("[]] Z +0.1m", clicked_fn=lambda: self.session.adjust_target_z(+0.1))
+                    ui.Button("[0] Director", clicked_fn=lambda: self._switch_cam(0))
                     ui.Button("[1] Chase", clicked_fn=lambda: self._switch_cam(1))
                     ui.Button("[2] Top", clicked_fn=lambda: self._switch_cam(2))
                     ui.Button("[3] Arena", clicked_fn=lambda: self._switch_cam(3))
                     ui.Button("[4] FPV", clicked_fn=lambda: self._switch_cam(4))
-                    self._follow_btn = ui.Button("Follow: ON", clicked_fn=self._on_toggle_follow)
+                    self._follow_btn = ui.Button("AutoCam: ON", clicked_fn=self._on_toggle_follow)
 
                 with ui.HStack(height=30, spacing=4):
                     ui.Button("[G] Start Task B", clicked_fn=self._request_start)
@@ -205,11 +367,14 @@ class _KitReplayOverlay:
         if self._pending_reset:
             self._pending_reset = False
             latest_snap = self.session.reset()
-            _set_viewport_camera(self.flight_env, self._camera_mode, self.session)
+            self._cam.reset_smoothing()
+            if self._follow_camera:
+                self._cam.apply(self.flight_env, self._camera_mode, self.session, latest_snap, instant=True)
         if self._pending_start:
             self._pending_start = False
             latest_snap = self.session.trigger_start()
-            _set_viewport_camera(self.flight_env, self._camera_mode, self.session)
+            if self._follow_camera:
+                self._cam.apply(self.flight_env, self._camera_mode, self.session, latest_snap, instant=True)
         if self._pending_toggle_pause:
             self._pending_toggle_pause = False
             self.session.toggle_pause()
@@ -231,6 +396,14 @@ class _KitReplayOverlay:
             )
         return latest_snap
 
+    @property
+    def time_scale_multiplier(self) -> float:
+        return 0.35 if self._slow_mo else 1.0
+
+    def _on_toggle_slowmo(self) -> None:
+        self._slow_mo = not self._slow_mo
+        self._slowmo_btn.text = "[T] Speed: 0.35x" if self._slow_mo else "[T] Speed: 1.0x"
+
     def _on_toggle_astar(self) -> None:
         new_state = not self.session.use_astar
         self.session.set_use_astar(new_state)
@@ -238,15 +411,17 @@ class _KitReplayOverlay:
 
     def _switch_cam(self, mode: int) -> None:
         self._camera_mode = mode
-        self._follow_camera = mode in (1, 2, 4)
-        self._follow_btn.text = f"Follow: {'ON' if self._follow_camera else 'OFF'}"
-        _set_viewport_camera(self.flight_env, mode, self.session)
+        self._follow_camera = mode in (0, 1, 2, 4)
+        self._cam.reset_smoothing()
+        self._follow_btn.text = f"AutoCam: {'ON' if self._follow_camera else 'FREE'}"
+        self._cam.apply(self.flight_env, mode, self.session, instant=True)
 
     def _on_toggle_follow(self) -> None:
         self._follow_camera = not self._follow_camera
-        self._follow_btn.text = f"Follow: {'ON' if self._follow_camera else 'OFF'}"
+        self._follow_btn.text = f"AutoCam: {'ON' if self._follow_camera else 'FREE'}"
         if self._follow_camera:
-            _set_viewport_camera(self.flight_env, self._camera_mode, self.session)
+            self._cam.reset_smoothing()
+            self._cam.apply(self.flight_env, self._camera_mode, self.session, instant=True)
 
     def _on_map_click(self, x: float, y: float, button: int, _modifiers: int) -> None:
         if button != 0:
@@ -282,6 +457,8 @@ class _KitReplayOverlay:
             self.session.adjust_target_z(-0.1)
         elif k == ci.KeyboardInput.RIGHT_BRACKET:
             self.session.adjust_target_z(+0.1)
+        elif k == ci.KeyboardInput.KEY_0:
+            self._switch_cam(0)
         elif k == ci.KeyboardInput.KEY_1:
             self._switch_cam(1)
         elif k == ci.KeyboardInput.KEY_2:
@@ -290,6 +467,10 @@ class _KitReplayOverlay:
             self._switch_cam(3)
         elif k == ci.KeyboardInput.KEY_4:
             self._switch_cam(4)
+        elif k == ci.KeyboardInput.C:
+            self._on_toggle_follow()
+        elif k == ci.KeyboardInput.T:
+            self._on_toggle_slowmo()
         return True
 
     def update(self, snap, *, force_map: bool = False) -> None:
@@ -329,8 +510,12 @@ class _KitReplayOverlay:
 
         self._events_label.text = "Events: " + (" | ".join(snap.recent_events[-4:]) if snap.recent_events else "none")
 
-        if self._follow_camera and self._camera_mode in (1, 2, 4):
-            _set_viewport_camera(self.flight_env, self._camera_mode, self.session)
+        if self._follow_camera and self._camera_mode in (0, 1, 2, 4):
+            if self._cam.user_dragged_camera(self.flight_env):
+                self._follow_camera = False
+                self._follow_btn.text = "AutoCam: FREE"
+            else:
+                self._cam.apply(self.flight_env, self._camera_mode, self.session, snap)
 
         now = time.monotonic()
         if force_map or (now - self._last_map_update_wall) >= 0.12:
@@ -535,6 +720,10 @@ def _run(cfg, args) -> None:
         manual_launch=True,
         obs_schema=obs_schema,
     )
+    if args.ideal_dart and config.task is Task.C:
+        from airplan_sim.perception.ideal import IdealObserver
+
+        mission._observer = IdealObserver()
     policy_fn = _build_policy_fn(args, config.task)
     default_z = (
         float(args.target_z)
@@ -584,7 +773,7 @@ def _run(cfg, args) -> None:
                     dart_angle_default=args.dart_angle,
                 )
                 overlay.update(snap, force_map=True)
-                _set_viewport_camera(flight_env, 1, session)
+                overlay._cam.apply(flight_env, 0, session, snap, instant=True)
             except Exception as exc:
                 print(f"[HUD UI WARNING] Running console replay only: {exc}", flush=True)
                 if overlay is not None:
@@ -595,7 +784,6 @@ def _run(cfg, args) -> None:
 
         app = omni.kit.app.get_app()
         step_counter = 0
-        budget = (CONTROL_PERIOD_S / args.time_scale) if args.time_scale > 0.0 else 0.0
         next_step_wall = time.monotonic()
         while app.is_running():
             if overlay is not None:
@@ -605,6 +793,8 @@ def _run(cfg, args) -> None:
                     overlay.update(snap, force_map=True)
                     _print_hud_line(snap, session)
                     next_step_wall = time.monotonic()
+            eff_scale = args.time_scale * (overlay.time_scale_multiplier if overlay is not None else 1.0)
+            budget = (CONTROL_PERIOD_S / eff_scale) if eff_scale > 0.0 else 0.0
             now = time.monotonic()
             if session.paused or session.ended or now < next_step_wall:
                 app.update()
@@ -645,6 +835,7 @@ def main() -> None:
     parser.add_argument("--policy", choices=("auto", "ppo", "scripted"), default="auto")
     parser.add_argument("--dart-speed", type=float, default=None)
     parser.add_argument("--dart-angle", type=float, default=42.0)
+    parser.add_argument("--ideal-dart", action="store_true")
     parser.add_argument("--use-astar", action=BooleanOptionalAction, default=True)
     parser.add_argument("--kinematic-envelope", action=BooleanOptionalAction, default=True)
     parser.add_argument("--target-z", type=float, default=None)

@@ -52,6 +52,34 @@ def test_ideal_observer_target_truth() -> None:
     assert output.pose_health.valid is True
 
 
+def test_ideal_observer_reports_active_dart_truth() -> None:
+    from types import SimpleNamespace
+
+    config = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    layout = ScenarioGenerator(config).generate(0, team="blue")
+    st = _state((0.0, 3.0, 6.6), now=2.0)
+
+    inactive = SimpleNamespace(
+        dart_active=False,
+        dart_position_world=(-1.0, 3.0, 6.0),
+        dart_velocity_world=(11.0, -3.0, 1.5),
+    )
+    out_off = IdealObserver().observe(st, layout, 2.0, frame=inactive)
+    assert out_off.dart.valid is False
+
+    active = SimpleNamespace(
+        dart_active=True,
+        dart_position_world=(-1.0, 3.0, 6.0),
+        dart_velocity_world=(11.0, -3.0, 1.5),
+    )
+    out_on = IdealObserver().observe(st, layout, 2.0, frame=active)
+    assert out_on.dart.valid is True
+    assert out_on.dart.source.value == "sim_ideal"
+    assert out_on.dart.position_world == (-1.0, 3.0, 6.0)
+    assert out_on.dart.velocity_world == (11.0, -3.0, 1.5)
+
+
 if __name__ == "__main__":
     test_ideal_observer_target_truth()
+    test_ideal_observer_reports_active_dart_truth()
     print("perception.ideal tests: OK")

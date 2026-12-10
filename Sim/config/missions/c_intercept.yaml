@@ -1,9 +1,10 @@
-# Task C (Plan C-B High-Arc Sim2Real): intercept realistic high-parabola RMUC dart (37-45 deg,
-# apex 5.8-7.4 m clearing the 3.50 m central Big Rune) launched from the real RMUC2027 dart gate
-# opening (z = 0.95 m) with realistic aerodynamic drag (CdA = 6.0e-4 m^2, li718peizhe/feibiao).
-# Gate-open warning -> fly to own-base terminal dive funnel ambush (z = 3.80 m, ~3.4 m ahead of
-# own base) -> upward-pitched (+22 deg) vision EKF -> 3D plane-piercing align + pure side-cut
-# -> immediate attitude recovery + async deflection verify -> fast 4 m/s return -> dock land.
+# Task C (Plan C-C True Sim2Real): intercept realistic high-parabola RMUC dart (37-45 deg,
+# 0.15 kg realistic carbon/3D-printed dart + 39.5 g official trigger, CdA = 6.0e-4 m^2) launched
+# from the real RMUC2027 dart gate (z = 0.95 m). High-leverage upper-descent intercept (~5.2 m,
+# t_rem ~ 0.60 s) via CO-DIRECTIONAL PURSUIT + ROTOR DOWNWASH WAKE / ULTRA-LIGHT SIDE-NUDGE:
+# slashes relative closing speed (~7-9 m/s vs 13.8 m/s head-on) and enforces Sim2Real drone
+# survivability redlines (max impulse / rel speed / angular spin) so the 150 g micro-drone never
+# gets blasted out of the arena.
 task: C
 scene: c_dart
 detector_mode: sim_vision
@@ -25,7 +26,7 @@ launch:
   speed_mps: 15.98
   elevation_deg: 42.0
   drag_cda_m2: 0.0006
-  dart_mass_kg: 0.30
+  dart_mass_kg: 0.15
   aim: plate_center
 drone_start:
   position_m: [1.03237595, 1.1366742, 1.78575]
@@ -50,7 +51,7 @@ teams:
       speed_mps: 15.98
       elevation_deg: 42.0
       drag_cda_m2: 0.0006
-      dart_mass_kg: 0.30
+      dart_mass_kg: 0.15
       aim: plate_center
   red:
     drone_start:
@@ -70,13 +71,18 @@ teams:
       speed_mps: 15.98
       elevation_deg: 42.0
       drag_cda_m2: 0.0006
-      dart_mass_kg: 0.30
+      dart_mass_kg: 0.15
       aim: plate_center
 intercept:
   approach_side_ratio_min: 0.5
   active_speed_min_mps: 0.5
   wait_tube_radius_m: 0.3
   wait_time_max_s: 1.0
+  # True Sim2Real micro150 survivability hard redlines (prevents violent knock-out/shatter):
+  max_impact_impulse_ns: 1.5
+  max_impact_rel_speed_mps: 12.2
+  max_impact_angular_speed_rad_s: 55.0
+  downwash_wake_enabled: false
 deflection:
   # Formal C uses the model collision/real airframe geometry (sim2real, no added bumper probe).
   contact_surface: model
@@ -85,13 +91,24 @@ deflection:
   probe_forward_m: 0.0
   probe_cross_m: 0.0
 detection:
-  range_m: 14.0
-  # Standard RMUC 2.1 mm M12 wide-angle global-shutter lens (OV9281/OAK-D W): keeps steep
-  # high-arc diving darts inside FOV down to ~2.5 m even during 40 deg broadside sprint bank.
-  horizontal_fov_deg: 120.0
-  vertical_fov_deg: 75.0
-  camera_pitch_deg: 22.0
-  latency_s: 0.04
+  # Real onboard HumpbackLab TideSense VIO depth camera (2x OV9281 global shutter, 640x400 @ 20 Hz,
+  # B = 50 mm stereo baseline, ~45 ms pipeline latency, +18 deg micro150 interceptor upward tilt that
+  # levels the 62 deg VFOV during 15-22 deg forward sprint while preserving floor/wall VIO features).
+  # Far-range (> 5.5 m) is PURE 2D bearing-only pixel rays gated by realistic >= 2.5 px projected
+  # dart silhouette & central Big Rune occlusion; stereo depth is fused ONLY within <= 5.5 m!
+  sensor_mode: tidesense_bearing_stereo
+  range_m: 18.0
+  horizontal_fov_deg: 90.0
+  vertical_fov_deg: 62.0
+  camera_pitch_deg: 5.0
+  image_width_px: 640
+  image_height_px: 400
+  stereo_baseline_m: 0.050
+  stereo_max_range_m: 5.5
+  pixel_noise_px: 1.2
+  disparity_noise_px: 0.5
+  min_detect_px: 2.5
+  latency_s: 0.045
   confirm_hits: 2
   min_confidence: 0.55
 timeouts:

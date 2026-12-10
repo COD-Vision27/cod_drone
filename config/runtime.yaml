@@ -1,0 +1,22 @@
+# Sources are named instances. Only enabled sources are checked for subscriptions.
+sources:
+  #type对应一个DataSource，实际代码中通过这个建立起name与DataSource的关系
+  pose_fixture:
+    type: synthetic_pose
+    enabled: true
+  range_fixture:
+    type: synthetic_range
+    enabled: true
+
+
+
+# Input values are stream IDs reported by DataSource::Capabilities().
+modules:
+  estimator:
+    type: state_estimator
+    inputs:
+      pose: synthetic.pose
+  observer:
+    type: environment_observer
+    inputs:
+      range: synthetic.range  # Optional. Omit this entry to run without range.

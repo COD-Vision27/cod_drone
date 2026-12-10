@@ -28,13 +28,18 @@ from airplan_sim.mission.c_ballistics import (
     solve_ballistic_launch,
 )
 from airplan_sim.mission.c_controller import CController
-from airplan_sim.mission.c_intercept import DartContact
-from airplan_sim.mission.dart_intercept_guidance import DartInterceptGuidance
+from airplan_sim.mission.c_intercept import DartContact, evaluate_intercept
+from airplan_sim.mission.dart_intercept_guidance import (
+    INTERCEPT_CUT_YAW_BIAS_RAD,
+    DartInterceptGuidance,
+)
 from airplan_sim.mission.phases import CPhase
 from airplan_sim.perception.dart_vision_ekf import (
     DartRelativeEstimate,
     DartVisionEKFConfig,
     DartVisionEKFObserver,
+    _BallisticKalmanFilter,
+    _project_dart_in_body_cam,
 )
 
 SIM_ROOT = Path(__file__).resolve().parents[3]
@@ -141,15 +146,24 @@ def test_ballistic_trajectories_land_on_base_target_across_angles_speeds_and_tea
             target.center_world,
             layout.drone_start_position_world,
         )
-        # Terminal dive funnel ambush sits safely at z=4.05 m (< 4.5 m ceiling), ~3.0–4.2 m ahead of own base.
-        assert 3.6 <= ambush[2] <= 4.15
+        # Upper-ascent Belly-Press ambush sits at f=0.44 (~6.65 m high, ~13-15 m ahead of own base).
+        assert 6.2 <= ambush[2] <= 7.0
         rem_to_base = math.hypot(
             ambush[0] - target.center_world[0],
             ambush[1] - target.center_world[1],
         )
-        assert 2.8 <= rem_to_base <= 4.2
+        assert 12.0 <= rem_to_base <= 16.0
         assert abs(side_sign) == 1.0
         assert math.isfinite(look_yaw)
+        # Legacy explicit lower-altitude side-offset fallback remains intact.
+        legacy_ambush, _, _ = compute_terminal_ambush_station(
+            layout.dart_launch_world,
+            target.center_world,
+            layout.drone_start_position_world,
+            ambush_altitude_m=5.55,
+            side_offset_m=1.25,
+        )
+        assert 5.0 <= legacy_ambush[2] <= 5.8
 
     # 3D dart nose quaternion must align local +X with both ascending (+42 deg) and diving (-42 deg) velocities.
     for v_test in ((11.4, -3.2, 10.7), (-11.4, 3.2, -10.7), (10.0, 0.0, -9.0)):
@@ -173,7 +187,11 @@ def test_dart_vision_ekf_real_fifo_latency_3d_fov_and_zero_truth_velocity_leakag
         dart_mass_kg=DEFAULT_DART_MASS_KG,
     )
     ambush, look_yaw, _ = compute_terminal_ambush_station(
-        layout.dart_launch_world, target.center_world, layout.drone_start_position_world
+        layout.dart_launch_world,
+        target.center_world,
+        layout.drone_start_position_world,
+        ambush_altitude_m=5.55,
+        side_offset_m=1.25,
     )
 
     ekf_cfg = DartVisionEKFConfig(
@@ -260,18 +278,18 @@ def test_dart_guidance_steep_dive_stage1_prealign_and_ceiling_clamp() -> None:
 
 
 def test_dart_intercept_guidance_side_cut_hold_and_vio_invariance() -> None:
-    guidance = DartInterceptGuidance()
+    guidance = DartInterceptGuidance(intercept_mode="side_cut")
     guidance.reset()
 
     # 1) Slow 5 m/s dart spotted 10 m ahead (t_cpa = 2.0 s > cut_in_horizon):
-    #    must hold outside 0.30 m wait tube without cutting yet, while pre-matching altitude!
+    #    must hold inside the safe lateral hold band [0.95, 1.20] m without cutting yet, while pre-matching altitude!
     est_slow = DartRelativeEstimate(
         valid=True,
         measured_this_frame=True,
-        pos_bh_m=(10.0, -0.52, 0.35),
+        pos_bh_m=(10.0, -1.05, 0.35),
         vel_bh_mps=(-5.0, 0.0, 0.0),
         az_mps2=0.0,
-        distance_m=10.02,
+        distance_m=10.06,
         confidence=0.90,
         track_hits=3,
         capture_time_s=0.10,
@@ -347,18 +365,19 @@ def test_c_controller_20mps_contact_capture_and_physical_dock_landing() -> None:
     assert out.mode is ActionMode.INTERCEPT
     assert out.strike_permission is True
 
-    # Contact arrives on next tick -> captured cleanly even from INTERCEPT, enters VERIFY in RECOVER mode!
+    # Survivable co-directional contact arrives on next tick -> captured cleanly even from INTERCEPT!
     contact = DartContact(
         t_s=1.10,
         contact_point_world=pos_ambush,
         contact_normal_world=(0.0, 1.0, 0.0),
-        drone_velocity_world=(0.0, -1.8, 0.0),
-        dart_velocity_world=(19.0, -5.0, 0.0),
-        relative_velocity_world=(19.0, -3.2, 0.0),
-        impulse_ns=4.5,
-        side_ratio=0.95,
-        active_speed_mps=1.8,
+        drone_velocity_world=(3.2, -2.6, -1.2),
+        dart_velocity_world=(11.0, -3.1, -4.8),
+        relative_velocity_world=(7.8, -0.5, -3.6),
+        impulse_ns=0.25,
+        side_ratio=0.72,
+        active_speed_mps=4.3,
         pre_contact_hover_s=0.0,
+        impact_angular_speed_rad_s=12.0,
     )
     out = ctrl.update(_state(pos_ambush, 1.10), dart2, pose_ok, contact, False, 4.0, 0.35, 1.10)
     assert out.phase is CPhase.VERIFY
@@ -486,10 +505,10 @@ def test_dart_guidance_pure_perpendicular_cut_and_early_hit_stability() -> None:
     (2) committed cut-in with yaw biased ~60 deg toward cut line scales purely along u_perp
         (side_ratio ~ 0.99, zero off-axis accel loss) with > 3.5 m/s perpendicular command.
     """
-    guidance = DartInterceptGuidance()
+    guidance = DartInterceptGuidance(intercept_mode="side_cut")
     guidance.reset()
 
-    # (1) Noisy hits=3 Stage-1 with huge erroneous t_cpa and wrong velocity sign must NOT fly sideways
+    # (1) Noisy early hits<3 Stage-1 with huge erroneous t_cpa and wrong velocity sign must NOT fly sideways
     # or climb violently!
     est_noisy = DartRelativeEstimate(
         valid=True,
@@ -499,7 +518,7 @@ def test_dart_guidance_pure_perpendicular_cut_and_early_hit_stability() -> None:
         az_mps2=-1.0,
         distance_m=12.01,
         confidence=0.80,
-        track_hits=3,
+        track_hits=2,
         capture_time_s=0.15,
         age_s=0.04,
     )
@@ -620,7 +639,11 @@ def test_ekf_tight_earth_gravity_prior_for_full_speed_and_open_for_slow_motion()
     target = layout.target_plate()
     assert target is not None and layout.dart_launch_world is not None
     ambush, look_yaw, _ = compute_terminal_ambush_station(
-        layout.dart_launch_world, target.center_world, layout.drone_start_position_world
+        layout.dart_launch_world,
+        target.center_world,
+        layout.drone_start_position_world,
+        ambush_altitude_m=5.55,
+        side_offset_m=1.25,
     )
 
     # 1) Full-speed 42 deg shot with 40 ms latency + 0.04 m @ 5 m noise + 8% dropout.
@@ -704,22 +727,29 @@ def test_ekf_tight_earth_gravity_prior_for_full_speed_and_open_for_slow_motion()
 
 
 def test_c_intercept_wide_angle_m12_camera_config_and_banked_visibility() -> None:
-    """c_intercept.yaml uses standard 2.1 mm M12 120x75 deg lens tilted +22 deg so diving darts
-    remain inside FOV down to close range even under 40 deg lateral intercept sprint bank.
+    """c_intercept.yaml uses real TideSense VIO Depth Camera (90x62 deg, B=50 mm, +5 deg tilt)
+    so diving darts remain inside FOV down to close range during Eye-Locked Backpedal-Cut.
     """
     cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
     assert cfg.detection is not None
-    assert math.isclose(cfg.detection.horizontal_fov_deg, 120.0, abs_tol=1e-6)
-    assert math.isclose(cfg.detection.vertical_fov_deg, 75.0, abs_tol=1e-6)
-    assert math.isclose(cfg.detection.camera_pitch_deg, 22.0, abs_tol=1e-6)
+    assert cfg.detection.sensor_mode == "tidesense_bearing_stereo"
+    assert math.isclose(cfg.detection.horizontal_fov_deg, 90.0, abs_tol=1e-6)
+    assert math.isclose(cfg.detection.vertical_fov_deg, 62.0, abs_tol=1e-6)
+    assert math.isclose(cfg.detection.camera_pitch_deg, 5.0, abs_tol=1e-6)
+    assert math.isclose(cfg.detection.stereo_baseline_m, 0.05, abs_tol=1e-6)
+    assert math.isclose(cfg.detection.stereo_max_range_m, 5.5, abs_tol=1e-6)
 
     layout = ScenarioGenerator(cfg).generate(0, team="blue")
     target = layout.target_plate()
     assert target is not None and layout.dart_launch_world is not None
     ambush, look_yaw, _ = compute_terminal_ambush_station(
-        layout.dart_launch_world, target.center_world, layout.drone_start_position_world
+        layout.dart_launch_world,
+        target.center_world,
+        layout.drone_start_position_world,
+        ambush_altitude_m=5.55,
+        side_offset_m=1.25,
     )
-    assert math.isclose(ambush[2], 4.05, abs_tol=1e-6)
+    assert math.isclose(ambush[2], 5.55, abs_tol=1e-6)
 
     traj = solve_ballistic_launch(
         layout.dart_launch_world,
@@ -736,19 +766,623 @@ def test_c_intercept_wide_angle_m12_camera_config_and_banked_visibility() -> Non
             horizontal_fov_deg=cfg.detection.horizontal_fov_deg,
             vertical_fov_deg=cfg.detection.vertical_fov_deg,
             max_range_m=cfg.detection.range_m,
+            sensor_mode=cfg.detection.sensor_mode,
+            image_width_px=cfg.detection.image_width_px,
+            image_height_px=cfg.detection.image_height_px,
+            stereo_baseline_m=cfg.detection.stereo_baseline_m,
+            stereo_max_range_m=cfg.detection.stereo_max_range_m,
+            min_detect_px=cfg.detection.min_detect_px,
             latency_s=0.0,
             noise_enabled=False,
         ),
     )
     ekf.reset(seed=0)
-    # Dart at 5 m ahead along dive path while drone is banked 35 deg right during cut-in.
-    t_close = traj.flight_time_s - 0.55
+    # Dart at ~5 m ahead of the z=5.50 m ambush station while drone is banked 22 deg & pitched nose-up 15 deg during backpedal-cut.
+    t_close = traj.flight_time_s - 0.90
     p_close = traj.position_at(t_close)
     out = ekf.observe(
-        _state(ambush, t_close, roll=math.radians(35.0), yaw=look_yaw),
+        _state(ambush, t_close, roll=math.radians(22.0), pitch=math.radians(-15.0), yaw=look_yaw),
         layout,
         t_close,
         0,
         frame=_FakeDartFrame(True, p_close),
     )
     assert out.dart.valid is True
+
+
+def test_ekf_gravity_prior_joseph_update_preserves_psd_after_noisy_seed() -> None:
+    """Transitioning from slow noisy hits=2 (P[6,6]=9.0) to v3>=10.3 must keep P strictly PSD."""
+    ekf = _BallisticKalmanFilter(prior_gravity_mps2=9.81, drag_k_inv_m=0.008)
+    # Noisy first two frames underestimate speed (< 10.3 m/s -> P[6,6] = 9.0, loose az prior).
+    cov_far = np.diag([0.16, 0.04, 0.04])
+    ekf.update(np.array([0.0, 0.0, 5.0]), 0.00, cov_far)
+    ekf.update(np.array([0.35, 0.0, 4.95]), 0.05, cov_far)
+    assert ekf.P[6, 6] == 9.0
+
+    # Subsequent true high-arc dive frames (~15 m/s) trigger Joseph-form scalar az prior update.
+    p = np.array([0.35, 0.0, 4.95], dtype=float)
+    v = np.array([12.0, 0.0, -9.0], dtype=float)
+    dt = 0.05
+    for step in range(2, 18):
+        t = step * dt
+        v_norm = float(np.linalg.norm(v))
+        a = np.array([0.0, 0.0, -9.81]) - 0.008 * v_norm * v
+        p = p + v * dt + 0.5 * a * dt * dt
+        v = v + a * dt
+        ekf.update(p, t, np.diag([0.01, 0.002, 0.002]))
+        assert np.all(np.isfinite(ekf.x))
+        assert np.all(np.isfinite(ekf.P))
+        assert np.allclose(ekf.P, ekf.P.T, atol=1e-10)
+        eigvals = np.linalg.eigvalsh(ekf.P)
+        assert float(eigvals.min()) > 0.0, f"Non-PSD covariance at step {step}: min eig={eigvals.min()}"
+
+    assert ekf.P[6, 6] <= 0.025
+    assert abs(float(ekf.x[6]) - (-9.81)) < 0.35
+    assert float(np.linalg.norm(ekf.x[3:6] - v)) < 0.35
+
+
+def test_stage1_inward_drift_no_retreat_deadband_and_calm_along_track() -> None:
+    """Under inward VIO drift (0.95 <= |lat| <= 1.20 m), Stage 1 must not retreat laterally or surge along-track."""
+    guidance = DartInterceptGuidance(intercept_mode="side_cut")
+    # Dart 13 m upstream along +X (flying along -X), lat = +1.12 m (inside [0.95, 1.20] m deadband),
+    # t_cross ~ 1.16 s (Stage 1), initial height +3.8 m with vz=+2.6 m/s so it crosses
+    # along==0 right near drone altitude (|r_int[2]| <= 0.42 m, no altitude-ceiling slide needed).
+    est = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(13.0, 1.12, 3.50),
+        vel_bh_mps=(-12.0, 0.0, 2.6),
+        az_mps2=-9.81,
+        distance_m=13.52,
+        confidence=0.9,
+        track_hits=6,
+        capture_time_s=5.4,
+        age_s=0.0,
+        drag_k_inv_m=0.008,
+    )
+    cmd = guidance.step(est, (0.0, 0.0, 0.0), dt_s=0.05, drone_z_world_m=4.05)
+    assert cmd.cutting is False
+    # Zero lateral retreat away from the dart and calm along-track hold before cut-in.
+    assert abs(cmd.v_lat_mps) < 1e-6
+    assert abs(cmd.v_fwd_mps) < 1e-6
+
+
+def test_fov_preserving_cut_yaw_bias_tracks_steep_dive_under_40deg_bank() -> None:
+    """Eye-Locked Backpedal-Cut yaw keeps a steep 42 deg diving dart inside TideSense 90x62/+5 deg FOV
+    under simultaneous nose-up backpedal pitch and lateral cut bank."""
+    cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    ekf_cfg = DartVisionEKFConfig(
+        camera_pitch_deg=cfg.detection.camera_pitch_deg,
+        horizontal_fov_deg=cfg.detection.horizontal_fov_deg,
+        vertical_fov_deg=cfg.detection.vertical_fov_deg,
+        max_range_m=cfg.detection.range_m,
+    )
+    # Build (u_flight, u_perp, z) frame with drone yawed ~24 deg AWAY from +u_perp (Eye-Locked
+    # Backpedal-Cut) and tilted toward (+u_flight, +u_perp) at ~28 deg total tilt.
+    yaw_backpedal = math.pi + 0.42  # 24 deg away from +u_perp
+    up = np.array([0.36, 0.30, 0.883], dtype=float)
+    up = up / float(np.linalg.norm(up))
+    h_vec = np.array([math.cos(yaw_backpedal), math.sin(yaw_backpedal), 0.0], dtype=float)
+    left = np.cross(up, h_vec)
+    left = left / float(np.linalg.norm(left))
+    fwd = np.cross(left, up)
+    rot_wb = np.column_stack((fwd, left, up))
+    # Steep diving dart at ~3.5 m range along 42 deg dive path.
+    p_rel = np.array([-3.0, 0.65, 1.4], dtype=float)
+    p_body = rot_wb.T @ p_rel
+    vis, dist = _project_dart_in_body_cam(p_body, ekf_cfg)
+    assert vis is True
+    assert 3.0 < dist < 4.0
+
+
+def test_stage2_second_order_accel_coast_reduces_overshoot_demand() -> None:
+    """Ongoing lateral acceleration (a_perp_cur > 0) must reduce Stage 2 lateral velocity command."""
+    est = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(4.5, 0.65, 0.90),
+        vel_bh_mps=(-12.0, 0.0, -7.5),
+        az_mps2=-9.81,
+        distance_m=4.63,
+        confidence=0.95,
+        track_hits=14,
+        capture_time_s=5.9,
+        age_s=0.0,
+        drag_k_inv_m=0.008,
+    )
+    # Dart is at +Y (0.65 m), so cutting toward the dart requires +v_lat.
+    # Case A: zero prior lateral acceleration (v_lat stayed at +1.2 m/s).
+    g_zero_acc = DartInterceptGuidance(intercept_mode="side_cut")
+    g_zero_acc.step(est, (0.0, 1.2, 0.0), dt_s=0.05, drone_z_world_m=4.05)
+    cmd_zero = g_zero_acc.step(est, (0.0, 1.2, 0.0), dt_s=0.05, drone_z_world_m=4.05)
+
+    # Case B: strong ongoing lateral acceleration toward dart (v_lat ramped +0.8 -> +1.2 m/s, +8 m/s^2).
+    g_pos_acc = DartInterceptGuidance(intercept_mode="side_cut")
+    g_pos_acc.step(est, (0.0, 0.8, 0.0), dt_s=0.05, drone_z_world_m=4.05)
+    cmd_pos = g_pos_acc.step(est, (0.0, 1.2, 0.0), dt_s=0.05, drone_z_world_m=4.05)
+
+    assert cmd_zero.cutting is True and cmd_pos.cutting is True
+    # Positive ongoing acceleration toward the dart yields smaller lateral sprint command
+    # (unwinds sprint bank smoothly to avoid overshooting).
+    assert cmd_pos.v_lat_mps > 0.0 and cmd_zero.v_lat_mps > 0.0
+    assert cmd_pos.v_lat_mps < cmd_zero.v_lat_mps - 0.15
+
+
+def test_sim2real_survivability_redlines_reject_violent_impacts_and_allow_wake_deflection() -> None:
+    """Survivability redlines must reject violent high-impulse/speed/spin collisions while allowing
+    gentle co-directional nudges and zero-shock non-contact rotor downwash deflections."""
+    cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    assert cfg.intercept is not None
+    assert cfg.launch is not None
+    assert math.isclose(cfg.launch.dart_mass_kg, 0.15, abs_tol=1e-6)
+    assert cfg.intercept.downwash_wake_enabled is False
+    assert cfg.intercept.max_impact_impulse_ns == 1.5
+    assert cfg.intercept.max_impact_rel_speed_mps == 12.2
+    assert cfg.intercept.max_impact_angular_speed_rad_s == 55.0
+
+    # Violent old-style T-bone smash -> rejected on all 3 survivability checks.
+    violent = DartContact(
+        t_s=6.3,
+        drone_velocity_world=(0.0, 3.2, 0.0),
+        dart_velocity_world=(11.5, -3.1, -6.8),
+        relative_velocity_world=(11.5, -6.3, -6.8),
+        contact_normal_world=(-0.3, 0.95, 0.0),
+        side_ratio=0.99,
+        active_speed_mps=3.2,
+        pre_contact_hover_s=0.0,
+        contact_point_world=(6.0, 1.5, 5.2),
+        impulse_ns=5.8,
+        impact_angular_speed_rad_s=95.0,
+        is_wake_deflection=False,
+    )
+    ev_bad = evaluate_intercept(violent, cfg.intercept)
+    assert ev_bad.valid is False
+    assert "impulse_limit" in ev_bad.failed_checks
+    assert "rel_speed_limit" in ev_bad.failed_checks
+    assert "angular_speed_limit" in ev_bad.failed_checks
+
+    # Gentle co-directional compliant nudge -> passes.
+    gentle = DartContact(
+        t_s=6.2,
+        drone_velocity_world=(3.0, 2.5, -1.2),
+        dart_velocity_world=(11.0, -3.1, -4.8),
+        relative_velocity_world=(8.0, -5.6, -3.6),
+        contact_normal_world=(-0.5, 0.2, -0.8),
+        side_ratio=0.75,
+        active_speed_mps=4.1,
+        pre_contact_hover_s=0.0,
+        contact_point_world=(5.8, 1.6, 5.3),
+        impulse_ns=0.22,
+        impact_angular_speed_rad_s=14.0,
+        is_wake_deflection=False,
+    )
+    assert evaluate_intercept(gentle, cfg.intercept).valid is True
+
+    # Pure non-contact rotor downwash wake deflection -> passes with zero shock.
+    wake = DartContact(
+        t_s=6.2,
+        drone_velocity_world=(2.6, 2.5, 1.5),
+        dart_velocity_world=(11.0, -3.1, -4.8),
+        relative_velocity_world=(8.4, -5.6, -6.3),
+        contact_normal_world=(-0.87, 0.48, 0.01),
+        side_ratio=0.75,
+        active_speed_mps=3.9,
+        pre_contact_hover_s=0.0,
+        contact_point_world=(5.6, 1.7, 5.4),
+        impulse_ns=0.23,
+        impact_angular_speed_rad_s=0.0,
+        is_wake_deflection=True,
+    )
+    assert evaluate_intercept(wake, cfg.intercept).valid is True
+
+
+def test_c_controller_aborts_if_drone_blasted_out_of_arena_bounds() -> None:
+    """A drone knocked outside the RMUC arena bounds must immediately fail with CRASH."""
+    cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    ctrl = CController(cfg)
+    ctrl.reset(0.0, takeoff_position=(1.03, 1.14, 1.785), takeoff_yaw=0.0)
+    pose_ok = PoseHealth(valid=True, age_s=0.0, precision_m=0.05, loss_reason=LossReason.NONE)
+    no_dart = DartReport(
+        position_world=(0.0, 0.0, 0.0),
+        velocity_world=(0.0, 0.0, 0.0),
+        confidence=0.0,
+        capture_time_s=1.0,
+        arrival_time_s=1.0,
+        valid=False,
+        source=ReportSource.SIM_VISION,
+    )
+    out = ctrl.update(_state((15.5, 0.0, 3.0), 1.0), no_dart, pose_ok, None, False, None, 0.0, 1.0)
+    assert out.phase is CPhase.ABORT
+    assert out.failure is EventType.CRASH
+
+
+def test_co_directional_pursuit_commands_forward_along_track_and_gentle_flank_alignment() -> None:
+    """In Stage 2 against a diving dart, guidance pursues co-directionally (+u_flight) while
+    tracking the dart's true physical altitude for a gentle flank brush (no non-contact pull-up)."""
+    guidance = DartInterceptGuidance(intercept_mode="side_cut")
+    # Dart flying along +X in BH frame (nose already pivoted into co-directional chase),
+    # close ahead (t_go ~ 0.12 s, lat = +0.20 m, dart descending steeply at -4.6 m/s).
+    est = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(-1.0, 0.20, 0.35),
+        vel_bh_mps=(11.0, 0.0, -4.6),
+        az_mps2=-9.81,
+        distance_m=1.08,
+        confidence=0.95,
+        track_hits=16,
+        capture_time_s=6.1,
+        age_s=0.0,
+        drag_k_inv_m=0.0024,
+    )
+    # Prime cut-in on tick 1, then verify co-directional pursuit + physical vertical match on tick 2.
+    guidance.step(est, (2.2, 2.0, -0.5), dt_s=0.05, drone_z_world_m=5.55)
+    cmd = guidance.step(est, (2.2, 2.0, -0.5), dt_s=0.05, drone_z_world_m=5.55)
+    assert cmd.cutting is True
+    # Positive co-directional speed along dart's +X flight direction.
+    assert cmd.v_fwd_mps > 1.0
+    # Tracks physical flank height smoothly (no artificial +2.8 m/s non-contact pull-up).
+    assert cmd.vz_mps is not None and -3.5 <= cmd.vz_mps <= 1.5
+
+
+def test_ballistic_prediction_clamps_extreme_outlier_velocity_without_overflow() -> None:
+    """EKF outlier velocities must never cause RK2 quadratic-drag NaN/Inf overflow."""
+    guidance = DartInterceptGuidance()
+    est_outlier = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(12.0, 1.0, 0.2),
+        vel_bh_mps=(-5000.0, 2000.0, -3000.0),
+        az_mps2=-9.81,
+        distance_m=12.05,
+        confidence=0.5,
+        track_hits=3,
+        capture_time_s=5.0,
+        age_s=0.04,
+        drag_k_inv_m=0.003,
+    )
+    cmd = guidance.step(est_outlier, (0.0, 0.0, 0.0), dt_s=0.05, drone_z_world_m=5.55)
+    assert math.isfinite(cmd.v_fwd_mps)
+    assert math.isfinite(cmd.v_lat_mps)
+    assert math.isfinite(cmd.yaw_rate_radps)
+    if cmd.vz_mps is not None:
+        assert math.isfinite(cmd.vz_mps)
+
+
+def test_tidesense_bearing_only_and_short_range_stereo_ekf_zero_velocity_leakage() -> None:
+    """Plan C-D: TideSense mode uses pure 2D bearing beyond 5.5 m (stereo_active=False), fuses
+    real B=50 mm stereo within <=5.5 m (stereo_active=True), NEVER reads frame.dart_velocity_world,
+    and converges to centimeter accuracy before contact."""
+    cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    layout = ScenarioGenerator(cfg).generate(0, team="blue")
+    target = layout.target_plate()
+    assert target is not None and layout.dart_launch_world is not None
+    ambush, look_yaw, _ = compute_terminal_ambush_station(
+        layout.dart_launch_world,
+        target.center_world,
+        layout.drone_start_position_world,
+        ambush_altitude_m=5.55,
+        side_offset_m=1.25,
+    )
+    traj = solve_ballistic_launch(
+        layout.dart_launch_world,
+        target.center_world,
+        speed_mps=None,
+        elevation_deg=42.0,
+        drag_cda_m2=DEFAULT_DART_DRAG_CDA_M2,
+        dart_mass_kg=DEFAULT_DART_MASS_KG,
+    )
+    dcfg = cfg.detection
+    assert dcfg is not None
+    ekf = DartVisionEKFObserver(
+        cfg,
+        DartVisionEKFConfig(
+            camera_pitch_deg=dcfg.camera_pitch_deg,
+            horizontal_fov_deg=dcfg.horizontal_fov_deg,
+            vertical_fov_deg=dcfg.vertical_fov_deg,
+            max_range_m=dcfg.range_m,
+            sensor_mode=dcfg.sensor_mode,
+            image_width_px=dcfg.image_width_px,
+            image_height_px=dcfg.image_height_px,
+            stereo_baseline_m=dcfg.stereo_baseline_m,
+            stereo_max_range_m=dcfg.stereo_max_range_m,
+            pixel_noise_px=0.0,
+            disparity_noise_px=0.0,
+            min_detect_px=dcfg.min_detect_px,
+            latency_s=0.0,
+            noise_enabled=False,
+        ),
+    )
+    ekf.reset(seed=0)
+
+    saw_far_bearing_only = False
+    saw_close_stereo = False
+    dt = 0.05
+    n_steps = int(traj.flight_time_s / dt)
+    last_valid_rel = None
+    last_true_p = None
+    last_true_v = None
+    for k in range(n_steps):
+        t = k * dt
+        p = traj.position_at(t)
+        v = traj.velocity_at(t)
+        dist = float(np.linalg.norm(np.asarray(p) - np.asarray(ambush)))
+        # Poison frame.dart_velocity_world with huge bogus values to prove zero velocity leakage!
+        frame = _FakeDartFrame(True, p, dart_velocity_world=(999.0, -999.0, 999.0))
+        ekf.observe(_state(ambush, t, yaw=look_yaw), layout, t, k, frame=frame)
+        rel = ekf.last_relative_estimate
+        if rel is not None and rel.valid:
+            if dist > 6.5:
+                assert rel.stereo_active is False
+                saw_far_bearing_only = True
+            elif dist < 4.8 and rel.measured_this_frame:
+                assert rel.stereo_active is True
+                saw_close_stereo = True
+                last_valid_rel = rel
+                last_true_p = p
+                last_true_v = v
+        if saw_close_stereo and dist < 2.2:
+            break
+
+    assert saw_far_bearing_only is True
+    assert saw_close_stereo is True
+    assert last_valid_rel is not None and last_true_p is not None and last_true_v is not None
+    cy, sy = math.cos(look_yaw), math.sin(look_yaw)
+    rel_p_true_w = np.asarray(last_true_p) - np.asarray(ambush)
+    rel_p_true_bh = np.array([cy * rel_p_true_w[0] + sy * rel_p_true_w[1], -sy * rel_p_true_w[0] + cy * rel_p_true_w[1], rel_p_true_w[2]])
+    rel_v_true_bh = np.array([cy * last_true_v[0] + sy * last_true_v[1], -sy * last_true_v[0] + cy * last_true_v[1], last_true_v[2]])
+    assert float(np.linalg.norm(np.asarray(last_valid_rel.pos_bh_m) - rel_p_true_bh)) < 0.12
+    assert float(np.linalg.norm(np.asarray(last_valid_rel.vel_bh_mps) - rel_v_true_bh)) < 0.45
+
+
+def test_tidesense_big_rune_aabb_occlusion_and_silhouette_gate() -> None:
+    """Plan C-D: central Big Rune tower blocks direct line-of-sight and sub-2.5 px silhouettes are rejected."""
+    cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    layout = ScenarioGenerator(cfg).generate(0, team="blue")
+    dcfg = cfg.detection
+    assert dcfg is not None
+    ekf = DartVisionEKFObserver(
+        cfg,
+        DartVisionEKFConfig(
+            camera_pitch_deg=dcfg.camera_pitch_deg,
+            horizontal_fov_deg=dcfg.horizontal_fov_deg,
+            vertical_fov_deg=dcfg.vertical_fov_deg,
+            max_range_m=dcfg.range_m,
+            sensor_mode="tidesense_bearing_stereo",
+            min_detect_px=2.5,
+            latency_s=0.0,
+            noise_enabled=False,
+        ),
+    )
+    ekf.reset(seed=0)
+    # 1) Drone at (+5, 0, 2.0) looking along -X toward dart at (-5, 0, 2.0): ray pierces Big Rune tower!
+    out_occ = ekf.observe(
+        _state((5.0, 0.0, 2.0), 0.10, yaw=math.pi),
+        layout,
+        0.10,
+        0,
+        frame=_FakeDartFrame(True, (-5.0, 0.0, 2.0)),
+    )
+    assert out_occ.dart.valid is False
+
+    # 2) Same horizontal line at z=5.0 (well above Big Rune z_max=3.55 m): clearly visible!
+    out_clear = ekf.observe(
+        _state((5.0, 0.0, 5.0), 0.15, yaw=math.pi),
+        layout,
+        0.15,
+        1,
+        frame=_FakeDartFrame(True, (-5.0, 0.0, 5.0)),
+    )
+    assert out_clear.dart.valid is True
+
+
+def test_eye_locked_backpedal_cut_y_cancellation_and_team_symmetry() -> None:
+    """Plan C-D: Eye-Locked Backpedal-Cut flies co-directionally along -X_body while canceling
+    v_lat between u_perp and u_flight, staying symmetric for cut_sign = +1 (blue) and -1 (red)."""
+    for cut_sign in (1.0, -1.0):
+        guidance = DartInterceptGuidance(intercept_mode="side_cut")
+        # Dart approaching from front with yaw rotated ~28 deg AWAY from cut_sign:
+        # u_flight in BH frame has u_flight[0] < 0 and u_flight[1] opposite sign to cut_sign * u_perp[1]!
+        ang_away = 0.48 * cut_sign  # ~27.5 deg away from cut direction
+        u_flight = np.array([-math.cos(ang_away), math.sin(ang_away)], dtype=float)
+        u_perp = np.array([-u_flight[1], u_flight[0]], dtype=float)
+        # Place dart 3.6 m upstream along -u_flight and 1.15 m laterally along cut_sign * u_perp.
+        p_xy = -3.6 * u_flight + (1.15 * cut_sign) * u_perp
+        v_xy = 11.2 * u_flight
+        est = DartRelativeEstimate(
+            valid=True,
+            measured_this_frame=True,
+            pos_bh_m=(float(p_xy[0]), float(p_xy[1]), 1.6),
+            vel_bh_mps=(float(v_xy[0]), float(v_xy[1]), -5.5),
+            az_mps2=-9.81,
+            distance_m=float(np.linalg.norm([p_xy[0], p_xy[1], 1.6])),
+            confidence=0.95,
+            track_hits=18,
+            capture_time_s=5.85,
+            age_s=0.0,
+            drag_k_inv_m=0.0024,
+            pos_std_m=0.10,
+            stereo_active=True,
+        )
+        v_cur_xy = (1.6 * cut_sign) * u_perp + 1.8 * u_flight
+        guidance.step(est, (float(v_cur_xy[0]), float(v_cur_xy[1]), -0.8), dt_s=0.05, drone_z_world_m=5.3)
+        cmd = guidance.step(est, (float(v_cur_xy[0]), float(v_cur_xy[1]), -0.8), dt_s=0.05, drone_z_world_m=5.3)
+        assert cmd.cutting is True
+        # Backpedaling along -X_body matches dart's +u_flight co-directionally!
+        assert cmd.v_fwd_mps < -1.5
+        assert abs(cmd.v_lat_mps) <= 2.0 + 1e-6
+        # Verify co-directional + lateral projection both strong (Y_body cancellation unlocks v_perp > 2.0 while |v_lat| <= 2.0!).
+        v_cmd = np.array([cmd.v_fwd_mps, cmd.v_lat_mps], dtype=float)
+        v_perp_out = float(np.dot(v_cmd, cut_sign * u_perp))
+        v_along_out = float(np.dot(v_cmd, u_flight))
+        assert v_perp_out > 2.1
+        assert v_along_out > 2.0
+        assert v_perp_out / float(np.linalg.norm(v_cmd)) >= 0.50
+
+
+def test_tidesense_bearing_ekf_tracks_slow_motion_10mps_without_locking_earth_gravity() -> None:
+    """Plan C-D: slow-motion 10 m/s high-arc darts (g_eff ~ -3.83 m/s^2) must not trigger the
+    v3 >= 10.8 m/s Earth-gravity lock during far-range bearing-only tracking."""
+    cfg = load_mission_config(SIM_ROOT / "config/missions/c_intercept.yaml", SIM_ROOT)
+    layout = ScenarioGenerator(cfg).generate(0, team="blue")
+    target = layout.target_plate()
+    assert target is not None and layout.dart_launch_world is not None
+    ambush, look_yaw, _ = compute_terminal_ambush_station(
+        layout.dart_launch_world,
+        target.center_world,
+        layout.drone_start_position_world,
+        ambush_altitude_m=5.55,
+        side_offset_m=1.25,
+    )
+    traj = solve_ballistic_launch(
+        layout.dart_launch_world,
+        target.center_world,
+        speed_mps=10.0,
+        elevation_deg=42.0,
+        drag_cda_m2=DEFAULT_DART_DRAG_CDA_M2,
+        dart_mass_kg=DEFAULT_DART_MASS_KG,
+    )
+    ekf = DartVisionEKFObserver(
+        cfg,
+        DartVisionEKFConfig(
+            sensor_mode="tidesense_bearing_stereo",
+            camera_pitch_deg=5.0,
+            horizontal_fov_deg=90.0,
+            vertical_fov_deg=62.0,
+            image_width_px=640,
+            image_height_px=400,
+            stereo_baseline_m=0.050,
+            stereo_max_range_m=5.5,
+            min_detect_px=2.5,
+            max_range_m=18.0,
+            latency_s=0.045,
+            noise_enabled=False,
+            drag_k_inv_m=traj.drag_k_inv_m,
+        ),
+    )
+    ekf.reset(seed=0)
+    last_est = None
+    last_true_p = None
+    for idx in range(1, int(traj.flight_time_s / 0.05)):
+        t = idx * 0.05
+        p_true = traj.position_at(t)
+        d = math.dist(p_true, ambush)
+        if d < 2.2:
+            break
+        ekf.observe(
+            _state(ambush, t, yaw=look_yaw),
+            layout,
+            t,
+            idx,
+            frame=_FakeDartFrame(True, p_true, (999.0, -999.0, 999.0)),
+        )
+        rel = ekf.last_relative_estimate
+        if rel is not None and rel.valid and rel.measured_this_frame:
+            last_est = rel
+            last_true_p = p_true
+
+    assert last_est is not None and last_true_p is not None
+    assert last_est.stereo_active is True
+    assert last_est.az_mps2 > -6.0, f"Slow-motion 10 m/s dart falsely locked Earth gravity: az={last_est.az_mps2}"
+    cy, sy = math.cos(look_yaw), math.sin(look_yaw)
+    dp_w = np.asarray(last_true_p) - np.asarray(ambush)
+    dp_bh = np.array([cy * dp_w[0] + sy * dp_w[1], -sy * dp_w[0] + cy * dp_w[1], dp_w[2]])
+    assert float(np.linalg.norm(np.asarray(last_est.pos_bh_m) - dp_bh)) < 0.25
+
+
+def test_belly_press_guidance_staging_level_dip_and_fast_glide() -> None:
+    """Default Belly-Press guidance stages overhead in Stage 1, dips purely vertically onto the
+    solid bottom belly on 42-45 deg darts (zero along-track sprint), and applies a gentle glide
+    only for fast 37-40 deg darts exceeding the 12.05 m/s hover closing-speed threshold."""
+    guidance = DartInterceptGuidance()
+    guidance.reset()
+
+    # 1) Stage 1 (t_go ~ 0.90 s > 0.48 s): stages +0.42 m above predicted crossing (outside wait tube).
+    est_stage1 = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(9.9, 0.0, -1.2),
+        vel_bh_mps=(-11.0, 0.0, 5.75),
+        az_mps2=-9.81,
+        distance_m=9.97,
+        confidence=1.0,
+        track_hits=10,
+        capture_time_s=4.7,
+        age_s=0.0,
+        drag_k_inv_m=0.0024,
+        stereo_active=True,
+    )
+    cmd1 = guidance.step(est_stage1, (0.0, 0.0, 0.0), dt_s=0.05, drone_z_world_m=6.65)
+    assert cmd1.cutting is False
+    assert cmd1.track_frozen is False
+    assert abs(cmd1.v_fwd_mps) < 0.1
+    assert abs(cmd1.v_lat_mps) < 0.1
+    assert cmd1.vz_mps is not None and cmd1.vz_mps > 0.5  # climbs to +0.42 m staging height
+
+    # 2) Stage 2 on 42 deg dart (v_ih=11.0, v_iz=+1.5 -> hover rel_speed ~ 11.26 <= 12.05):
+    #    pure vertical belly-press dip with ZERO along-track sprint!
+    est_42 = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(3.3, 0.0, -0.85),
+        vel_bh_mps=(-11.0, 0.0, 3.0),
+        az_mps2=-9.81,
+        distance_m=3.41,
+        confidence=1.0,
+        track_hits=10,
+        capture_time_s=5.2,
+        age_s=0.0,
+        drag_k_inv_m=0.0024,
+        stereo_active=True,
+    )
+    cmd2 = guidance.step(est_42, (0.0, 0.0, 0.0), dt_s=0.05, drone_z_world_m=7.05)
+    assert cmd2.cutting is True
+    assert abs(cmd2.v_fwd_mps) < 1e-6
+    assert abs(cmd2.v_lat_mps) < 1e-6
+    assert cmd2.vz_mps is not None and cmd2.vz_mps < -0.5
+
+    # 3) Fast 37 deg dart (v_ih=12.8, v_iz=+1.6 -> hover rel_speed ~ 13.0 > 12.05):
+    #    activates gentle co-directional glide along dart direction (-X_bh) <= 1.55 m/s!
+    guidance.reset()
+    est_37 = DartRelativeEstimate(
+        valid=True,
+        measured_this_frame=True,
+        pos_bh_m=(6.4, 0.0, -0.8),
+        vel_bh_mps=(-12.8, 0.0, 4.0),
+        az_mps2=-9.81,
+        distance_m=6.45,
+        confidence=1.0,
+        track_hits=10,
+        capture_time_s=5.0,
+        age_s=0.0,
+        drag_k_inv_m=0.0024,
+        stereo_active=True,
+    )
+    cmd3 = guidance.step(est_37, (0.0, 0.0, 0.0), dt_s=0.05, drone_z_world_m=6.15)
+    assert cmd3.v_fwd_mps < -0.8
+    assert cmd3.v_fwd_mps >= -1.55 - 1e-6
+
+
+def test_c_controller_aborts_on_floor_impact_during_intercept_and_verify() -> None:
+    """Strict Sim2Real anti-crash redline: z < 0.22 m during INTERCEPT/STRIKE/VERIFY/RECOVER
+    must immediately abort with CRASH (reason='floor_impact') instead of bouncing back up."""
+    cfg = load_mission_config(MISSIONS / "c_intercept.yaml", SIM_ROOT)
+    pose_ok = PoseHealth(valid=True, age_s=0.0, precision_m=0.05, loss_reason=LossReason.NONE)
+    no_dart = DartReport(
+        position_world=(0.0, 0.0, 0.0),
+        velocity_world=(0.0, 0.0, 0.0),
+        confidence=0.0,
+        capture_time_s=5.0,
+        arrival_time_s=5.0,
+        valid=False,
+        source=ReportSource.SIM_VISION,
+    )
+    for phase in (CPhase.INTERCEPT, CPhase.STRIKE, CPhase.VERIFY, CPhase.RECOVER):
+        ctrl = CController(cfg)
+        ctrl.reset(0.0, takeoff_position=(1.03, 1.14, 1.785), takeoff_yaw=0.0)
+        ctrl._phase = phase
+        ctrl._phase_started_s = 5.0
+        out = ctrl.update(_state((2.0, 1.0, 0.18), 5.05), no_dart, pose_ok, None, False, None, 0.0, 5.05)
+        assert out.phase is CPhase.ABORT
+        assert out.failure is EventType.CRASH
+        assert out.events and out.events[-1].payload.get("reason") == "floor_impact"

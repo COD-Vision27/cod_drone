@@ -29,14 +29,23 @@ def test_desaturate_preserves_uprighting_authority_when_tilted_and_opens_pullup_
     huge_thrust = torch.tensor(4.0 * 1.5 * max_t)
     torque_b = torch.tensor([0.08, 0.0, -0.005])
 
-    # Moderately tilted (r22 = 0.75 ~ 41 deg) while falling fast: must cap collective at 0.76 * max_t
+    # Moderately tilted (r22 = 0.70 ~ 45 deg) while falling fast: must cap collective at 0.76 * max_t
     # so pure roll/pitch differential retains >= 0.20 * max_t per motor (0.40 * max_t left-vs-right).
     rt_tilted = desaturate_rotor_thrusts(
-        mix, huge_thrust, torque_b, max_t, r22=0.75, wz_b=35.0, falling_fast=True
+        mix, huge_thrust, torque_b, max_t, r22=0.70, wz_b=35.0, falling_fast=True
     )
     assert float(rt_tilted.mean().item()) <= 0.76 * max_t + 1e-5
     roll_diff_tilted = float((0.5 * ((rt_tilted[0] + rt_tilted[2]) - (rt_tilted[1] + rt_tilted[3]))).abs().item())
     assert roll_diff_tilted >= 0.39 * max_t
+
+    # High-tilt braking band (r22 = 0.75 >= 0.72) while falling fast: opens collective to 0.85 * max_t
+    # for aggressive post-impact horizontal braking while retaining >= 0.14 * max_t per motor roll/pitch.
+    rt_brake = desaturate_rotor_thrusts(
+        mix, huge_thrust, torque_b, max_t, r22=0.75, wz_b=35.0, falling_fast=True
+    )
+    assert float(rt_brake.mean().item()) <= 0.85 * max_t + 1e-5
+    roll_diff_brake = float((0.5 * ((rt_brake[0] + rt_brake[2]) - (rt_brake[1] + rt_brake[3]))).abs().item())
+    assert roll_diff_brake >= 0.27 * max_t
 
     # Nearly upright (r22 = 0.92 ~ 23 deg) while falling fast: opens collective to 0.90 * max_t
     # for maximum vertical pull-up before touching the floor.
@@ -50,11 +59,27 @@ def test_desaturate_preserves_uprighting_authority_when_tilted_and_opens_pullup_
     # Even when rp_peak momentarily dips near zero during fast spin (|wz_b| > 12), collective must
     # stay below max_t so yaw braking retains non-zero differential headroom.
     rt_low_rp = desaturate_rotor_thrusts(
-        mix, huge_thrust, torch.tensor([0.001, 0.0, -0.005]), max_t, r22=0.75, wz_b=35.0, falling_fast=True
+        mix, huge_thrust, torch.tensor([0.001, 0.0, -0.005]), max_t, r22=0.70, wz_b=35.0, falling_fast=True
     )
     assert float(rt_low_rp.mean().item()) <= 0.76 * max_t + 1e-5
     yaw_diff = float(((rt_low_rp[0] + rt_low_rp[3]) - (rt_low_rp[1] + rt_low_rp[2])).abs().item())
     assert yaw_diff > 0.10 * max_t
+
+    # Wrong-way thrust throttle-back (min_coll_frac=0.20): when high-altitude post-impact precession
+    # points body +Z along knockback velocity, low collective stays near 0.20 * max_t instead of clamping up to 0.45.
+    rt_throttle = desaturate_rotor_thrusts(
+        mix,
+        torch.tensor(4.0 * 0.20 * max_t),
+        torque_b,
+        max_t,
+        r22=0.55,
+        wz_b=30.0,
+        falling_fast=False,
+        min_coll_frac=0.20,
+    )
+    assert float(rt_throttle.mean().item()) <= 0.22 * max_t
+    assert float(rt_throttle.min().item()) >= 0.0
+    assert float(rt_throttle.max().item()) <= max_t + 1e-6
 
     # Low-spin armor-plate bounce (|wz_b| <= 8, e.g. Task B): must keep coll_max = 0.62 * max_t so
     # fast pitch tumble arrest retains full differential torque when passing through upright.

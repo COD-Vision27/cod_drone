@@ -14,7 +14,7 @@ namespace airplan::serial{
 
     class Serial{
     public:
-        explicit Serial(const airplan::core::config::SerialConfig & cfg);
+        explicit Serial(const airplan::core::SerialConfig & cfg);
         // 禁止拷贝：默认拷贝会复制 fd_，两个对象析构时 close 同一个 fd
         Serial(const Serial&) = delete;
         Serial& operator=(const Serial&) = delete;
@@ -33,8 +33,7 @@ namespace airplan::serial{
     private:
         bool configure();
         bool BaudToSpeed(const int& baud_rate, speed_t& speed); //波特率映射
-    
-
+        
 
 
         int fd_ = -1;

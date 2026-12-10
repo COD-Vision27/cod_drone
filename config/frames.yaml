@@ -1,0 +1,18 @@
+# 飞控机体系为 FRD，X 向前、Y 向右、Z 向下。
+# 相机光学系的 X 向图像右侧、Y 向图像下方、Z 沿光轴向前。
+# 外参将子坐标系中的点变换到父坐标系：p_parent = R * p_child + t。
+# translation_m 按 [x, y, z] 排列，单位为米。
+# quaternion_wxyz 按 [w, x, y, z] 排列，与 Eigen::Quaterniond 的构造参数一致。
+# null 表示待标定。
+
+root_frame: fc_body_frd
+transforms:
+  - parent: fc_body_frd
+    child: front_camera_optical
+    translation_m: null
+    quaternion_wxyz: null
+
+  - parent: fc_body_frd
+    child: down_camera_optical
+    translation_m: null
+    quaternion_wxyz: null

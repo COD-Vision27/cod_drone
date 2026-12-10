@@ -55,15 +55,29 @@ class IdealObserver:
                 source=ReportSource.SIM_IDEAL,
             )
 
-        dart = DartReport(
-            position_world=(0.0, 0.0, 0.0),
-            velocity_world=(0.0, 0.0, 0.0),
-            confidence=0.0,
-            capture_time_s=time_s,
-            arrival_time_s=time_s,
-            valid=False,
-            source=ReportSource.SIM_IDEAL,
-        )
+        dart_active = bool(getattr(frame, "dart_active", False)) if frame is not None else False
+        dart_pos = getattr(frame, "dart_position_world", None) if frame is not None else None
+        dart_vel = getattr(frame, "dart_velocity_world", None) if frame is not None else None
+        if dart_active and dart_pos is not None and dart_vel is not None:
+            dart = DartReport(
+                position_world=tuple(float(v) for v in dart_pos),
+                velocity_world=tuple(float(v) for v in dart_vel),
+                confidence=1.0,
+                capture_time_s=time_s,
+                arrival_time_s=time_s,
+                valid=True,
+                source=ReportSource.SIM_IDEAL,
+            )
+        else:
+            dart = DartReport(
+                position_world=(0.0, 0.0, 0.0),
+                velocity_world=(0.0, 0.0, 0.0),
+                confidence=0.0,
+                capture_time_s=time_s,
+                arrival_time_s=time_s,
+                valid=False,
+                source=ReportSource.SIM_IDEAL,
+            )
         health = PoseHealth(
             valid=state.validity,
             age_s=state.age_s(),

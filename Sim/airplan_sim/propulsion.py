@@ -243,6 +243,7 @@ def desaturate_rotor_thrusts(
     tumble_arrest: bool = False,
     falling_fast: bool = False,
     urgent_pullup: bool = False,
+    min_coll_frac: float = 0.45,
 ) -> torch.Tensor:
     """Lift-preserving proportional motor desaturation (roll/pitch priority, yaw into headroom).
 
@@ -263,13 +264,15 @@ def desaturate_rotor_thrusts(
     ):
         if spin_falling and r22 >= 0.88:
             coll_max = 0.90 * max_thrust
+        elif spin_falling and r22 >= 0.72:
+            coll_max = 0.85 * max_thrust
         elif spin_falling and r22 >= 0.68:
             coll_max = 0.76 * max_thrust
         elif spin_falling and r22 >= 0.40:
             coll_max = 0.68 * max_thrust
         else:
             coll_max = 0.62 * max_thrust
-        t_coll = t_coll.clamp(min=0.45 * max_thrust, max=coll_max)
+        t_coll = t_coll.clamp(min=float(min_coll_frac) * max_thrust, max=coll_max)
     else:
         t_coll = t_coll.clamp(0.0, max_thrust)
 
@@ -280,6 +283,8 @@ def desaturate_rotor_thrusts(
     )
     if spin_falling and r22 >= 0.88:
         min_rp_room = 0.10 * max_thrust
+    elif spin_falling and r22 >= 0.72:
+        min_rp_room = 0.14 * max_thrust
     elif spin_falling and r22 >= 0.68:
         min_rp_room = 0.20 * max_thrust
     elif spin_falling and r22 >= 0.40:

@@ -1,0 +1,25 @@
+sources:
+  pose_fixture:
+    type: synthetic_pose
+    enabled: true
+  imu_fixture:
+    type: synthetic_imu
+    enabled: true
+  range_fixture:
+    type: synthetic_range
+    enabled: true
+  image_fixture:
+    type: synthetic_image
+    enabled: true
+
+modules:
+  estimator:
+    type: state_estimator
+    inputs:
+      pose: synthetic.pose
+      imu: synthetic.imu
+  observer:
+    type: environment_observer
+    inputs:
+      range: synthetic.range
+      image: synthetic.front

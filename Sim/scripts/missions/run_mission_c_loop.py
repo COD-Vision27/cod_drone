@@ -44,9 +44,17 @@ def _run(cfg, args) -> None:
             else 0.0
         )
         ekf_cfg = DartVisionEKFConfig(
+            sensor_mode=str(det.sensor_mode),
             camera_pitch_deg=float(det.camera_pitch_deg),
             horizontal_fov_deg=float(det.horizontal_fov_deg),
             vertical_fov_deg=float(det.vertical_fov_deg),
+            image_width_px=int(det.image_width_px),
+            image_height_px=int(det.image_height_px),
+            stereo_baseline_m=float(det.stereo_baseline_m),
+            stereo_max_range_m=float(det.stereo_max_range_m),
+            pixel_noise_px=float(det.pixel_noise_px),
+            disparity_noise_px=float(det.disparity_noise_px),
+            min_detect_px=float(det.min_detect_px),
             max_range_m=float(det.range_m),
             latency_s=float(det.latency_s),
             min_confidence=float(det.min_confidence),
@@ -69,7 +77,11 @@ def _run(cfg, args) -> None:
         sim_root=SIM_ROOT,
         obs_schema=obs_schema,
     )
-    if ekf_cfg is not None:
+    if args.ideal_dart:
+        from airplan_sim.perception.ideal import IdealObserver
+
+        env._observer = IdealObserver()
+    elif ekf_cfg is not None:
         from airplan_sim.perception.dart_vision_ekf import DartVisionEKFObserver
 
         env._observer = DartVisionEKFObserver(config, ekf_cfg)
@@ -95,6 +107,11 @@ def _run(cfg, args) -> None:
             obs, info = env.reset(seed=ep_seed, options={"team": scene_team})
             last_phase = info["phase"]
             total_reward = 0.0
+            impact_pos: tuple[float, float, float] | None = None
+            post_max_tilt_deg = 0.0
+            post_max_w_rp = 0.0
+            post_min_z: float | None = None
+            post_max_drift_xy = 0.0
             for step in range(MAX_LOOP_STEPS):
                 if model is not None:
                     action, _ = model.predict(obs, deterministic=True)
@@ -105,6 +122,7 @@ def _run(cfg, args) -> None:
                     action = policy.act(env.last_state, info)
                 obs, reward, terminated, truncated, info = env.step(action)
                 total_reward += reward
+                st = env.last_state
                 if info["phase"] != last_phase:
                     last_phase = info["phase"]
                     print(
@@ -116,8 +134,24 @@ def _run(cfg, args) -> None:
                 for event in info["events"]:
                     if event.event is EventType.DART_CONTACT:
                         print(f"ep={ep} dart_contact={event.payload}", flush=True)
+                        if st is not None:
+                            impact_pos = tuple(float(v) for v in st.position_world_m)
+                            post_min_z = impact_pos[2]
                     if event.event is EventType.DART_DEFLECTED:
                         print(f"ep={ep} dart_deflected={event.payload}", flush=True)
+                if impact_pos is not None and st is not None and info["phase"] in ("VERIFY", "RECOVER"):
+                    qx, qy, qz, qw = (float(v) for v in st.orientation_world_xyzw)
+                    cos_t = max(-1.0, min(1.0, 1.0 - 2.0 * (qx * qx + qy * qy)))
+                    tilt_deg = math.degrees(math.acos(cos_t))
+                    post_max_tilt_deg = max(post_max_tilt_deg, tilt_deg)
+                    wx, wy, _ = st.angular_velocity_body_rad_s
+                    post_max_w_rp = max(post_max_w_rp, math.hypot(float(wx), float(wy)))
+                    px, py, pz = (float(v) for v in st.position_world_m)
+                    post_min_z = pz if post_min_z is None else min(post_min_z, pz)
+                    post_max_drift_xy = max(
+                        post_max_drift_xy,
+                        math.hypot(px - impact_pos[0], py - impact_pos[1]),
+                    )
                 if terminated or truncated:
                     break
             metrics = info["metrics"]
@@ -129,11 +163,18 @@ def _run(cfg, args) -> None:
             miss = metrics.get("min_plate_distance_m")
             if miss is not None:
                 miss_dists.append(float(miss))
+            drop_z_m = (
+                max(0.0, impact_pos[2] - post_min_z)
+                if impact_pos is not None and post_min_z is not None
+                else 0.0
+            )
             print(
                 f"ep={ep} seed={ep_seed} team={info['team']} phase={info['phase']} "
                 f"term={info['termination_reason']} t={info['time_s']:.2f}s "
                 f"contact={metrics.get('dart_contact')} deflected={metrics.get('dart_deflected')} "
                 f"plate_hit={metrics.get('plate_hit')} min_plate_dist={miss} "
+                f"max_tilt={post_max_tilt_deg:.1f}deg max_w={post_max_w_rp:.1f}rad/s "
+                f"drop_z={drop_z_m:.2f}m drift_xy={post_max_drift_xy:.2f}m "
                 f"recovery_ok={metrics.get('recovery_ok')} reward={total_reward:.2f}",
                 flush=True,
             )
@@ -182,6 +223,7 @@ def main() -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--obs-schema", default="auto")
     parser.add_argument("--ekf-noise", action="store_true")
+    parser.add_argument("--ideal-dart", action="store_true")
     parser.add_argument("--ekf-pos-noise", type=float, default=0.04)
     parser.add_argument("--ekf-dropout", type=float, default=0.08)
     parser.add_argument("--vio-drift-x", type=float, default=0.0)

@@ -193,6 +193,10 @@ class VelocityEnv:
         self.extra_gravity_mps2: float = 0.0
         self.extra_drag_k_inv_m: float = 0.0
         self.extra_weathervane_align: bool = False
+        self.extra_downwash_enabled: bool = False
+        self.extra_dart_mass_kg: float = 0.15
+        self.extra_wake_impulse_ns: float = 0.0
+        self.extra_wake_snapshot: dict[str, object] | None = None
         self.extra_contact_snapshots: list[dict[str, object] | None] = [
             None for _ in self.extra_contact_sensors
         ]
@@ -241,6 +245,10 @@ class VelocityEnv:
         self.extra_gravity_mps2 = 0.0
         self.extra_drag_k_inv_m = 0.0
         self.extra_weathervane_align = False
+        self.extra_downwash_enabled = False
+        self.extra_dart_mass_kg = 0.15
+        self.extra_wake_impulse_ns = 0.0
+        self.extra_wake_snapshot = None
         self.extra_contact_snapshots = [None for _ in self.extra_contact_sensors]
         self.extra_substep_positions = [[] for _ in self.extra_rigids]
         self.target_height_w_m = self.start_height_w_m
@@ -366,15 +374,35 @@ class VelocityEnv:
                         epos = self.extra_rigids[idx].data.root_link_pose_w.torch[0, :3]
                         evel_post = self.extra_rigids[idx].data.root_com_vel_w.torch[0, :3]
                         ddist = float(torch.linalg.vector_norm(epos - drone_pos_sub).item())
-                        extra_snaps[idx] = {
-                            "force_n": float(magnitude),
-                            "drone_pos": tuple(float(v) for v in drone_pos_sub.tolist()),
-                            "drone_vel_pre": tuple(float(v) for v in pre_drone_vel.tolist()),
-                            "dart_pos": tuple(float(v) for v in epos.tolist()),
-                            "dart_vel_pre": tuple(float(v) for v in pre_extra_vels[idx].tolist()),
-                            "dart_vel_post": tuple(float(v) for v in evel_post.tolist()),
-                            "drone_dart_dist_m": ddist,
-                        }
+                        drone_omega_post = float(
+                            torch.linalg.vector_norm(
+                                self.drone.data.root_com_vel_w.torch[0, 3:6]
+                            ).item()
+                        )
+                        prev_snap = extra_snaps[idx]
+                        if prev_snap is not None and float(prev_snap["force_n"]) > 0.2:
+                            # Keep true pre-impact velocities from the first contact substep;
+                            # update peak force, post-impact dart vel, and peak post-impact spin.
+                            extra_snaps[idx] = {
+                                **prev_snap,
+                                "force_n": float(magnitude),
+                                "dart_vel_post": tuple(float(v) for v in evel_post.tolist()),
+                                "drone_omega_post": max(
+                                    float(prev_snap.get("drone_omega_post", 0.0)),
+                                    drone_omega_post,
+                                ),
+                            }
+                        else:
+                            extra_snaps[idx] = {
+                                "force_n": float(magnitude),
+                                "drone_pos": tuple(float(v) for v in drone_pos_sub.tolist()),
+                                "drone_vel_pre": tuple(float(v) for v in pre_drone_vel.tolist()),
+                                "dart_pos": tuple(float(v) for v in epos.tolist()),
+                                "dart_vel_pre": tuple(float(v) for v in pre_extra_vels[idx].tolist()),
+                                "dart_vel_post": tuple(float(v) for v in evel_post.tolist()),
+                                "drone_dart_dist_m": ddist,
+                                "drone_omega_post": drone_omega_post,
+                            }
             if (
                 self.extra_rigids
                 and not sub_extra_contact
@@ -392,6 +420,71 @@ class VelocityEnv:
                     vel6[2] -= drag_factor * v3[2]
                 if self.extra_gravity_mps2 > 0.0:
                     vel6[2] -= float(self.extra_gravity_mps2) * half_dt
+                if self.extra_downwash_enabled and spd > 0.5:
+                    # Actuator-disk momentum-theory rotor downwash wake acting on dart body & fins.
+                    drone_pose_sub = self.drone.data.root_link_pose_w.torch[0]
+                    dart_pos_sub = self.extra_rigids[0].data.root_link_pose_w.torch[0, :3]
+                    u_down = -matrix_from_quat(drone_pose_sub[3:])[:, 2]
+                    rel_sub = dart_pos_sub - drone_pose_sub[:3]
+                    d_down = float(torch.dot(rel_sub, u_down).item())
+                    if 0.02 <= d_down <= 0.95:
+                        r_vec = rel_sub - d_down * u_down
+                        r_perp = float(torch.linalg.vector_norm(r_vec).item())
+                        r_wake = 0.16 + 0.14 * d_down
+                        if r_perp <= 2.6 * r_wake:
+                            thrust_n = float((commands.pow(2) * self.max_thrust).sum().item())
+                            # 4 x 2.5-in rotors: A_disk = 4 * pi * 0.032^2 = 0.01287 m^2
+                            v_jet0 = 2.0 * (max(thrust_n, 0.0) / (2.0 * 1.2 * 0.01287)) ** 0.5
+                            v_jet = (
+                                v_jet0
+                                * (0.16 / r_wake)
+                                * float(torch.exp(rel_sub.new_tensor(-0.5 * (r_perp / r_wake) ** 2)).item())
+                            )
+                            v_drone_sub = self.drone.data.root_com_vel_w.torch[0, :3]
+                            # Glauert skewed rotor wake: induced jet along -R[:,2] + entrained momentum.
+                            v_wake = v_jet * u_down + 0.35 * v_drone_sub
+                            u_v = v3 / spd
+                            v_wake_perp = v_wake - torch.dot(v_wake, u_v) * u_v
+                            w_perp_mag = float(torch.linalg.vector_norm(v_wake_perp).item())
+                            # Honest Newton-bounded rotor downwash crossflow (dart intercepts at
+                            # most ~20% of rotor jet momentum flux -> <= 0.20 * thrust_n).
+                            f_coeff = 0.5 * 1.2 * (0.008 * w_perp_mag + 0.006 * spd)
+                            f_wake = f_coeff * v_wake_perp
+                            f_mag = float(torch.linalg.vector_norm(f_wake).item())
+                            f_cap = max(0.0, 0.20 * thrust_n)
+                            if f_mag > f_cap and f_mag > 1e-6:
+                                f_wake = f_wake * (f_cap / f_mag)
+                            dart_m = max(float(self.extra_dart_mass_kg), 0.05)
+                            dv_wake = (f_wake / dart_m) * self.physics_dt
+                            vel6[0] += dv_wake[0]
+                            vel6[1] += dv_wake[1]
+                            vel6[2] += dv_wake[2]
+                            step_imp = float(torch.linalg.vector_norm(f_wake).item()) * self.physics_dt
+                            self.extra_wake_impulse_ns += step_imp
+                            ddist_w = float(torch.linalg.vector_norm(rel_sub).item())
+                            prev_w = self.extra_wake_snapshot
+                            if prev_w is None:
+                                self.extra_wake_snapshot = {
+                                    "drone_pos": tuple(float(v) for v in drone_pose_sub[:3].tolist()),
+                                    "drone_vel_pre": tuple(
+                                        float(v)
+                                        for v in (
+                                            pre_drone_vel.tolist()
+                                            if pre_drone_vel is not None
+                                            else self.drone.data.root_com_vel_w.torch[0, :3].tolist()
+                                        )
+                                    ),
+                                    "dart_pos": tuple(float(v) for v in dart_pos_sub.tolist()),
+                                    "dart_vel_pre": tuple(float(v) for v in pre_extra_vels[0].tolist()),
+                                    "impulse_ns": float(self.extra_wake_impulse_ns),
+                                    "min_dist_m": ddist_w,
+                                }
+                            else:
+                                self.extra_wake_snapshot = {
+                                    **prev_w,
+                                    "impulse_ns": float(self.extra_wake_impulse_ns),
+                                    "min_dist_m": min(float(prev_w["min_dist_m"]), ddist_w),
+                                }
                 self.extra_rigids[0].write_root_com_velocity_to_sim_index(
                     root_velocity=vel6.reshape(1, 6)
                 )
@@ -428,27 +521,40 @@ class VelocityEnv:
         vz_w = float(velocity[2].item())
         z_w = float(pose[2].item())
         no_vz_cmd = self.target_vz_w_mps is None
-        falling_urgent = no_vz_cmd and ((vz_w < -2.2 and z_w < 2.8) or (vz_w < -1.0 and z_w < 1.3))
+        falling_urgent = no_vz_cmd and ((vz_w < -2.2 and z_w < 1.7) or (vz_w < -1.0 and z_w < 1.2))
         falling_fast = no_vz_cmd and ((vz_w < -1.5 and z_w < 2.8) or (vz_w < -0.5 and z_w < 1.6))
         base_accel = (
             self.horizontal_accel_override_mps2
             if self.horizontal_accel_override_mps2 is not None
             else self.max_horizontal_accel_mps2
         )
-        if no_vz_cmd and (abs(wz_b) > 15.0 or r22 < 0.60):
-            # Rapid post-impact yaw spin / deep tilt: hold desired_up nearly vertical so
-            # finite-bandwidth attitude tracking never phase-lags ~90 deg into sideways
-            # acceleration, dedicating thrust & rotor headroom to pull-up and yaw spin arrest.
+        w_perp_pre = float(torch.linalg.vector_norm(omega_b[:2]).item())
+        zero_vel_cmd = float(torch.linalg.vector_norm(target_b[:2]).item()) < 1e-3
+        high_speed_brake = (
+            no_vz_cmd and zero_vel_cmd and speed_xy > 1.5 and r22 >= 0.72 and w_perp_pre <= 15.0
+        )
+        if no_vz_cmd and (r22 < 0.65 or abs(wz_b) > 45.0):
+            # Deep tilt or extreme yaw spin: hold desired_up nearly vertical to dedicate thrust
+            # & rotor headroom to uprighting and spin arrest.
             accel_cap = 1.0
+        elif no_vz_cmd and abs(wz_b) > 15.0 and (r22 < 0.70 or w_perp_pre > 15.0):
+            # Still precessing/tilted under yaw spin: keep horizontal demand gentle until upright.
+            accel_cap = 1.5
         elif falling_urgent:
             # Dedicate thrust almost purely to vertical pull-up before hitting floor/obstacles.
             accel_cap = 2.5
+        elif no_vz_cmd and abs(wz_b) > 15.0:
+            # Already upright (r22 >= 0.70, w_perp <= 15): gyroscopic precession feedforward in
+            # Stage B cleanly tracks braking tilt even while yaw spin winds down, preventing the
+            # drone from coasting out of the arena after a real dart collision!
+            accel_cap = max(base_accel, 12.0) if speed_xy > 1.5 else min(base_accel, 3.0)
         elif no_vz_cmd and abs(wz_b) > 10.0:
-            accel_cap = min(base_accel, 2.5)
+            accel_cap = max(base_accel, 12.0) if speed_xy > 1.5 else min(base_accel, 3.0)
         elif falling_fast:
-            # Arrest rapid post-impact descent first so the airframe stays clear of floor/base
-            # obstacles before committing aggressive tilt to horizontal braking.
-            accel_cap = max(base_accel, 5.5)
+            # Arrest rapid post-impact descent while retaining horizontal braking authority.
+            accel_cap = max(base_accel, 10.0) if (zero_vel_cmd and speed_xy > 1.5) else max(base_accel, 5.5)
+        elif no_vz_cmd and zero_vel_cmd and speed_xy > 1.5:
+            accel_cap = max(base_accel, 12.0)
         elif speed_xy > 6.5:
             accel_cap = max(base_accel, 11.0)
         else:
@@ -461,13 +567,24 @@ class VelocityEnv:
             accel_z = (7.5 * (self.target_vz_w_mps - velocity[2])).clamp(vz_down_cap, 5.5)
         else:
             height_error = self.target_height_w_m - pose[2]
-            ground_escape = (z_w < 0.80) and (float(height_error.item()) > 1.0) and (abs(wz_b) > 8.0)
+            ground_escape = (
+                (z_w < 0.80)
+                and (vz_w < 0.4)
+                and (float(height_error.item()) > 1.0)
+                and (abs(wz_b) > 8.0)
+            )
             z_up_cap = (
                 12.0
                 if falling_urgent
                 else (9.0 if (falling_fast or ground_escape) else (5.5 if speed_xy > 6.5 else 2.5))
             )
-            accel_z = (6.0 * height_error - 4.0 * velocity[2]).clamp(-2.5, z_up_cap)
+            if high_speed_brake and not falling_urgent and (z_w > 1.5 or vz_w >= 0.3):
+                # Rapid horizontal knockback (above floor clearance or already climbing away from floor):
+                # damp vertical velocity gently without wasting +9 m/s^2 climbing back to 5.5 m,
+                # dedicating tilt angle directly to horizontal emergency braking!
+                accel_z = (-2.5 * velocity[2]).clamp(-0.5, 4.0) if z_w > 1.2 else (1.5 - 2.0 * velocity[2]).clamp(0.0, 4.0)
+            else:
+                accel_z = (6.0 * height_error - 4.0 * velocity[2]).clamp(-2.5, z_up_cap)
         desired_accel = torch.cat((accel_xy, (self.gravity + accel_z).reshape(1)))
 
         # Tilt the rotor thrust axis toward the desired acceleration while holding yaw.
@@ -495,11 +612,22 @@ class VelocityEnv:
                 (torch.cos(cur_yaw), torch.sin(cur_yaw), self.heading_w.new_tensor(0.0))
             )
 
+        bz_dot_v_xy = float((rotation[0, 2] * velocity[0] + rotation[1, 2] * velocity[1]).item())
+        wrong_way_thrust = (
+            no_vz_cmd
+            and z_w > 2.2
+            and not falling_urgent
+            and speed_xy > 3.0
+            and bz_dot_v_xy > 0.20 * speed_xy
+        )
         if tumble_arrest:
             # Center collective for maximum symmetric differential tumble braking (~240 rad/s^2);
-            # bias upward slightly when upright & falling, and reduce downward push when inverted.
+            # bias upward slightly when upright & falling, throttle back when tilted ALONG knockback
+            # velocity high in the air (preventing wall rocket-push), and reduce downward push inverted.
             if r22 >= 0.50 and falling_fast:
                 coll_frac = 0.58
+            elif wrong_way_thrust:
+                coll_frac = 0.20
             elif r22 >= 0.0:
                 coll_frac = 0.50
             else:
@@ -508,15 +636,20 @@ class VelocityEnv:
         elif r22 < 0.35:
             # Sideways/inverted uprighting: center collective at 0.50 sideways (100% differential
             # flip torque) and 0.44 inverted (88% torque headroom) so Stage B exits fast above floor.
-            coll_flip = 0.50 if r22 >= 0.0 else 0.44
+            coll_flip = 0.20 if wrong_way_thrust else (0.50 if r22 >= 0.0 else 0.44)
             thrust = self.start_pose.new_tensor(coll_flip * 4.0 * self.max_thrust)
+        elif wrong_way_thrust:
+            # Precessing/tilted into the knockback direction high in the air: drop collective to
+            # 0.20*max_thrust (preserving symmetric differential torque) until b_z swings past
+            # vertical into the braking hemisphere!
+            thrust = self.start_pose.new_tensor(0.20 * 4.0 * self.max_thrust)
         else:
             thrust = self.mass * desired_accel[2] / rotation[2, 2].clamp_min(0.45)
 
         w_perp = float(torch.linalg.vector_norm(omega_b[:2]).item())
         urgent_pullup = no_vz_cmd and (
             (vz_w < -3.0 and z_w < 3.0 and w_perp < 12.0)
-            or (z_w < 0.80 and (self.target_height_w_m - z_w) > 1.0 and abs(wz_b) > 8.0)
+            or (z_w < 0.80 and vz_w < 0.4 and (self.target_height_w_m - z_w) > 1.0 and abs(wz_b) > 8.0)
         )
         rotor_thrust = desaturate_rotor_thrusts(
             self.motor_mix,
@@ -526,8 +659,9 @@ class VelocityEnv:
             r22=r22,
             wz_b=wz_b,
             tumble_arrest=tumble_arrest,
-            falling_fast=falling_fast,
+            falling_fast=falling_fast or (high_speed_brake and not wrong_way_thrust),
             urgent_pullup=urgent_pullup,
+            min_coll_frac=0.20 if wrong_way_thrust else 0.45,
         )
         return (rotor_thrust / self.max_thrust).sqrt().unsqueeze(0)
 

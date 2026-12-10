@@ -1,0 +1,2 @@
+add_executable(planning_control_test EXCLUDE_FROM_ALL planning_control_test.cpp)
+target_link_libraries(planning_control_test PRIVATE state_estimator::state_estimator)

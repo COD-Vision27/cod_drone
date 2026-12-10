@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import tempfile
 from pathlib import Path
 
@@ -60,7 +61,12 @@ def test_example_configs() -> None:
     assert c.launch.elevation_deg == 42.0
     assert c.launch.drag_cda_m2 == 0.0006
     assert abs(c.launch.position_m[2] - 0.95) < 1e-6
-    assert c.detection is not None and c.detection.camera_pitch_deg == 22.0
+    assert c.detection is not None and c.detection.camera_pitch_deg == 5.0
+    assert c.detection.sensor_mode == "tidesense_bearing_stereo"
+    assert c.detection.horizontal_fov_deg == 90.0
+    assert c.detection.vertical_fov_deg == 62.0
+    assert math.isclose(c.detection.stereo_baseline_m, 0.05, abs_tol=1e-9)
+    assert math.isclose(c.detection.stereo_max_range_m, 5.5, abs_tol=1e-9)
     assert c.plate is not None and c.plate.pose.tilt_deg == 62.5
     assert b.detector_mode is DetectorMode.SIM_VISION
     assert b.strike is not None and b.strike.contact_surface == "model"

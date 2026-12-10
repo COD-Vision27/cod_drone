@@ -1,23 +1,24 @@
 # AGENTS.md — RMUC 2027 micro150 无人机任务仿真与 RL 训练项目指南
 
 > 本文件位于仓库根目录，每次在新对话中打开本工作区时都会自动加载。
-> **任何接手本仓库的 Agent 在修改代码前，必须先按顺序读取 `project/agent/HANDOFF.md` 和 `project/agent/PROGRESS.md` 以恢复精确断点。**
+> **任何接手本仓库的 Agent 在修改代码前，先从 `project/agent/HANDOFF.md` 选择工作范围，再依次读取对应目录的 `HANDOFF.md` 和 `PROGRESS.md`。跨两条线的任务分别读取两套。**
 
 ## 1. 会话恢复与状态持久化协议（强制）
 
-为确保跨窗口、跨会话、长任务中断后能够无缝续接，项目维护以下 5 个交接文档（均位于 `project/agent/`）：
+仿真交接位于 `project/agent/sim/`，实机 C++ 交接位于 `project/agent/real/`。仿真目录记录 `Sim/`、Isaac PhysX、任务 A/B/C、模型及训练。实机目录记录根项目 C++ 数据源、Runtime、模块和录制回放。每个目录都有以下五个文件，`project/agent/` 顶层同名文件提供导航。
 
 | 文件 | 职责 | 何时读写 |
 | --- | --- | --- |
-| `project/agent/HANDOFF.md` | **新窗口第一读**：精确断点、待办下一动作、云端连接状态、最新可用模型与常用命令 | 新会话开始必读；每次重要阶段结束必更新 |
-| `project/agent/PROGRESS.md` | 任务 A / B / C 里程碑完成度、已解决的 P0/P1 问题清单与剩余阻塞项 | 完成子里程碑或修复关键 bug 后更新 |
-| `project/agent/TASK_PLAN.md` | 整体路线图、阶段拆分与验收标准（Task A / B / C + Sim2Real + 云端训练） | 方案变更或新增阶段时更新 |
-| `project/agent/DECISIONS.md` | 关键架构与工程决策（ADR 风格：背景、决策、原因、禁止回退项） | 做出重要设计或参数决策后追加 |
-| `project/agent/TEST_RESULTS.md` | 单元测试、Isaac PhysX 实测、Sim2Real 噪声/VIO 漂移压测的真实命令与结果记录 | 每次回归测试后追加最新证据 |
+| `HANDOFF.md` | 当前断点、下一步、关键路径和常用命令 | 新会话开始必读，每次重要阶段结束更新 |
+| `PROGRESS.md` | 里程碑、已解决问题和剩余阻塞项 | 完成子里程碑或修复关键 bug 后更新 |
+| `TASK_PLAN.md` | 路线、阶段拆分与验收标准 | 方案变更或新增阶段时更新 |
+| `DECISIONS.md` | 关键架构与工程决策 | 做出重要设计或参数决策后追加 |
+| `TEST_RESULTS.md` | 已执行的测试命令和结果 | 每次回归测试后追加最新证据 |
 
 **重要约定**：
-- 不要把关键断点只留在聊天上下文里；任何阶段性改动、测试通过/失败、参数调整都必须同步更新 `project/agent/PROGRESS.md`、`project/agent/TEST_RESULTS.md` 和 `project/agent/HANDOFF.md`。
-- 仓库同时保留历史归档文件 `Sim/HANDOFF.md`（仅作 2026-12-04 之前日志参考，**禁止作为当前断点依据**，一切以 `project/agent/HANDOFF.md` 为准）与 `Sim/AGENTS.md`（教学示例约定）。
+- 面向人类读者的方案、设计和实施文档放在 `docs/`。`project/agent/` 专用于 Agent 的进度记录和会话交接。
+- 将阶段性改动和验证同步写到对应目录的 `PROGRESS.md`、`TEST_RESULTS.md` 和 `HANDOFF.md`。跨线回归按实际被测对象归档。例如开发实机 C++ 时运行的 `Sim/tests/unit` 记在 `sim/TEST_RESULTS.md`，C++ 验证记在 `real/TEST_RESULTS.md`。
+- `Sim/HANDOFF.md` 保存 2026-12-04 之前的历史日志。当前仿真断点以 `project/agent/sim/HANDOFF.md` 为准。`Sim/AGENTS.md` 记录教学示例约定。
 
 ## 2. 项目范围与架构边界
 

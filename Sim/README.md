@@ -1,6 +1,6 @@
 # 无人机仿真
 
-> 交接给下一个 AI agent：请优先阅读仓库根目录 `../AGENTS.md` 与 `../project/agent/HANDOFF.md`（本目录下的 `Sim/HANDOFF.md` 仅为 2026-12-04 之前历史归档）。当前 Task A / B / C 均已完成全闭环与 20/20 PhysX 终验，正式 B/C 统一使用 `contact_surface=model`。
+> 仿真交接请优先阅读仓库根目录 `../AGENTS.md` 和 `../project/agent/sim/HANDOFF.md`。本目录的 `Sim/HANDOFF.md` 保存 2026-12-04 之前的历史日志。当前 Task A / B / C 均已完成全闭环与 20/20 PhysX 终验，正式 B/C 统一使用 `contact_surface=model`。
 
 ## 脚本目录
 

@@ -45,6 +45,8 @@ class CBackend:
         dart_prim: str = DART_PRIM,
         contact_dt_s: float = 0.05,
         manual_launch: bool = False,
+        dart_mass_kg: float = DEFAULT_DART_MASS_KG,
+        downwash_wake_enabled: bool = False,
     ) -> None:
         if launch_delay_s < 0.0 or not np.isfinite(launch_delay_s):
             raise ValueError("launch_delay_s must be finite and nonnegative.")
@@ -58,6 +60,8 @@ class CBackend:
         self._launch_delay_s = float(launch_delay_s)
         self._manual_launch = bool(manual_launch)
         self._dt = float(contact_dt_s)
+        self._dart_mass_kg = max(0.02, float(dart_mass_kg))
+        self._downwash_wake_enabled = bool(downwash_wake_enabled)
         self._dart = flight_env.extra_rigids[0]
         self._dart_sensor = flight_env.extra_contact_sensors[0]
         self._layout: ScenarioLayout | None = None
@@ -107,6 +111,14 @@ class CBackend:
             self._flight_env.extra_drag_k_inv_m = 0.0
         if hasattr(self._flight_env, "extra_weathervane_align"):
             self._flight_env.extra_weathervane_align = False
+        if hasattr(self._flight_env, "extra_downwash_enabled"):
+            self._flight_env.extra_downwash_enabled = False
+        if hasattr(self._flight_env, "extra_dart_mass_kg"):
+            self._flight_env.extra_dart_mass_kg = float(self._dart_mass_kg)
+        if hasattr(self._flight_env, "extra_wake_impulse_ns"):
+            self._flight_env.extra_wake_impulse_ns = 0.0
+        if hasattr(self._flight_env, "extra_wake_snapshot"):
+            self._flight_env.extra_wake_snapshot = None
         self._launched = False
         self._gravity = False
         self._now_s = float(frame.state.use_time_s)
@@ -162,7 +174,7 @@ class CBackend:
                 elevation_deg=elev,
                 gravity_mps2=GRAVITY_MPS2,
                 drag_cda_m2=cda,
-                dart_mass_kg=DEFAULT_DART_MASS_KG,
+                dart_mass_kg=self._dart_mass_kg,
             )
             self._launch_velocity = np.asarray(traj.launch_velocity, dtype=float)
             self._launch_gravity_mps2 = float(traj.gravity_mps2)
@@ -179,6 +191,10 @@ class CBackend:
             self._flight_env.extra_drag_k_inv_m = float(self._launch_drag_k_inv_m)
         if hasattr(self._flight_env, "extra_weathervane_align"):
             self._flight_env.extra_weathervane_align = True
+        if hasattr(self._flight_env, "extra_downwash_enabled"):
+            self._flight_env.extra_downwash_enabled = bool(self._downwash_wake_enabled)
+        if hasattr(self._flight_env, "extra_dart_mass_kg"):
+            self._flight_env.extra_dart_mass_kg = float(self._dart_mass_kg)
         self._gravity = self._launch_gravity_mps2 > 0.0
         self._launched = True
         return True
@@ -217,6 +233,10 @@ class CBackend:
                 self._flight_env.extra_drag_k_inv_m = float(self._launch_drag_k_inv_m)
             if hasattr(self._flight_env, "extra_weathervane_align"):
                 self._flight_env.extra_weathervane_align = True
+            if hasattr(self._flight_env, "extra_downwash_enabled"):
+                self._flight_env.extra_downwash_enabled = bool(self._downwash_wake_enabled)
+            if hasattr(self._flight_env, "extra_dart_mass_kg"):
+                self._flight_env.extra_dart_mass_kg = float(self._dart_mass_kg)
             self._gravity = self._launch_gravity_mps2 > 0.0
             self._launched = True
         # Fallback gravity for mock/legacy flight_env without 200 Hz substep extra_gravity_mps2.
@@ -282,6 +302,18 @@ class CBackend:
             and not self._plate_hit
         ):
             normal = self._contact_normal(contact_dart_pos, contact_drone_pos)
+            # True physical collision impulse J = m_dart * ||v_post - v_pre|| (fallback: F * 5 ms).
+            dv_dart = float(np.linalg.norm(post_dart_vel - contact_dart_vel))
+            phys_impulse = (
+                self._dart_mass_kg * dv_dart
+                if dv_dart > 1e-4
+                else force * 0.005
+            )
+            impact_omega = (
+                float(snap.get("drone_omega_post", 0.0))
+                if snap is not None and isinstance(snap, dict)
+                else 0.0
+            )
             self._dart_contact = DartContact(
                 t_s=self._now_s,
                 drone_velocity_world=tuple(float(v) for v in contact_drone_vel),
@@ -294,7 +326,9 @@ class CBackend:
                 active_speed_mps=float(np.linalg.norm(contact_drone_vel)),
                 pre_contact_hover_s=0.0,
                 contact_point_world=tuple(float(v) for v in contact_dart_pos),
-                impulse_ns=force * self._dt,
+                impulse_ns=phys_impulse,
+                impact_angular_speed_rad_s=impact_omega,
+                is_wake_deflection=False,
             )
             self._contact_time = self._now_s
             self._post_contact_velocity = post_dart_vel.copy()
@@ -305,6 +339,46 @@ class CBackend:
                 self._flight_env.extra_weathervane_align = False
             if hasattr(self._flight_env, "extra_gravity_mps2") and self._flight_env.extra_gravity_mps2 <= 0.0:
                 self._flight_env.extra_gravity_mps2 = GRAVITY_MPS2
+        elif (
+            self._dart_contact is None
+            and self._launched
+            and self._downwash_wake_enabled
+            and not self._plate_hit
+        ):
+            # Non-contact rotor downwash wake deflection: once the dart has passed beneath the
+            # drone's rotor slipstream and received measurable aerodynamic impulse, transition
+            # cleanly into VERIFY with zero rigid-body collision shock!
+            wake_imp = float(getattr(self._flight_env, "extra_wake_impulse_ns", 0.0))
+            wake_snap = getattr(self._flight_env, "extra_wake_snapshot", None)
+            dart_spd = float(np.linalg.norm(dart_velocity))
+            passed_drone = (
+                dart_spd > 0.5
+                and float(np.dot(dart_position - drone_position, dart_velocity)) / dart_spd > 0.35
+            )
+            if wake_imp >= 0.03 and wake_snap is not None and passed_drone:
+                w_drone_v = np.asarray(wake_snap["drone_vel_pre"], dtype=float)
+                w_dart_v = np.asarray(wake_snap["dart_vel_pre"], dtype=float)
+                w_dart_p = np.asarray(wake_snap["dart_pos"], dtype=float)
+                w_drone_p = np.asarray(wake_snap["drone_pos"], dtype=float)
+                normal = self._contact_normal(w_dart_p, w_drone_p)
+                self._dart_contact = DartContact(
+                    t_s=self._now_s,
+                    drone_velocity_world=tuple(float(v) for v in w_drone_v),
+                    dart_velocity_world=tuple(float(v) for v in w_dart_v),
+                    relative_velocity_world=tuple(float(v) for v in (w_dart_v - w_drone_v)),
+                    contact_normal_world=tuple(float(v) for v in normal),
+                    side_ratio=side_ratio(w_drone_v, w_dart_v),
+                    active_speed_mps=float(np.linalg.norm(w_drone_v)),
+                    pre_contact_hover_s=0.0,
+                    contact_point_world=tuple(float(v) for v in w_dart_p),
+                    impulse_ns=wake_imp,
+                    impact_angular_speed_rad_s=0.0,
+                    is_wake_deflection=True,
+                )
+                self._contact_time = self._now_s
+                self._post_contact_velocity = dart_velocity.copy()
+                self._min_plate_distance = self._plate_distance(dart_position)
+                self._gravity = True
 
         if (
             self._launched

@@ -12,9 +12,15 @@ add_subdirectory(third_party/spdlog)
 # Project libs
 add_subdirectory(libs/codlog)
 add_subdirectory(libs/core)
+add_subdirectory(libs/yaml_convert)
 
 
 # Project modules
+add_subdirectory(modules/state_estimator)
+add_subdirectory(modules/perception)
+add_subdirectory(modules/planning/test)
+add_subdirectory(modules/runtime)
+add_subdirectory(modules/replay)
 add_subdirectory(modules/serial)
 
 option(AIRPLAN_ENABLE_TIDESENSE "Build the TideSense ROS 2 receiver" OFF)

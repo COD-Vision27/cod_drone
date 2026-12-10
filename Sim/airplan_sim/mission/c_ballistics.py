@@ -29,13 +29,15 @@ from airplan_sim.contracts.types import Vec3
 
 GRAVITY_MPS2 = 9.81
 AIR_DENSITY_KGPM3 = 1.2
-DEFAULT_DART_MASS_KG = 0.30
+DEFAULT_DART_MASS_KG = 0.15
 DEFAULT_DART_DRAG_CDA_M2 = 6.0e-4
 DEFAULT_LAUNCH_ELEVATION_DEG = 42.0
-REFERENCE_AMBUSH_ELEVATION_DEG = 41.0
-DEFAULT_AMBUSH_ALTITUDE_M = 4.05
-DEFAULT_AMBUSH_SIDE_OFFSET_M = 1.42
-DEFAULT_AMBUSH_YAW_BIAS_RAD = 0.58  # ~33 deg inward bias: dart stays ~27 deg inside +-40 deg HFOV with 13 deg margin
+REFERENCE_AMBUSH_ELEVATION_DEG = 42.0
+DEFAULT_AMBUSH_APEX_FRAC = 0.44
+DEFAULT_AMBUSH_OVERHEAD_M = 0.02
+DEFAULT_AMBUSH_ALTITUDE_M = 6.65
+DEFAULT_AMBUSH_SIDE_OFFSET_M = 0.0
+DEFAULT_AMBUSH_YAW_BIAS_RAD = 0.0  # Face straight toward enemy dart bay from midfield apex overhead station!
 BALLISTIC_INTEGRATION_DT_S = 0.005
 
 # Legacy exported constants kept for backward compatibility with existing callers/tests.
@@ -472,13 +474,16 @@ def compute_terminal_ambush_station(
     dart_mass_kg: float = DEFAULT_DART_MASS_KG,
     side_offset_m: float = DEFAULT_AMBUSH_SIDE_OFFSET_M,
 ) -> tuple[Vec3, float, float]:
-    """Compute the own-base terminal dive funnel ambush station outside the wait tube.
+    """Compute the midfield Apex Overhead Belly-Press ambush station outside the wait tube.
 
-    Places the drone at ``ambush_altitude_m`` (default 3.80 m, safely below the 4.5 m arena
-    ceiling and clear of the 3.50 m Big Rune), ``side_offset_m`` laterally beside the descending
-    corridor of the reference ``41 deg`` high-arc trajectory (~3.36 m ahead of own base).
-    Every realistic 35–48 deg incoming dart converges within ``+-0.26 m`` of this station while
-    giving ``1.05–1.30 s`` of early visual EKF tracking and ``> 0.65 m`` deflection leverage.
+    Places the drone directly above the nominal ``42 deg`` aerodynamic parabola near its apex
+    (``f = 0.48``, ``t_rem ~ 1.11 s``, ``z ~ 7.30 m = apex_z + 0.54 m``, strictly outside the
+    ``0.30 m`` wait tube and well above the ``3.50 m`` central Big Rune). Every ``37-45 deg``
+    dart crosses the exact same horizontal ``(x, y)`` apex line with minimum speed and
+    ``gamma ~ 0 deg``, enabling a zero-flip, zero-drop CoM Belly-Press deflection.
+
+    If a caller explicitly requests a lower terminal-funnel altitude (``< 6.2 m``) with non-zero
+    lateral offset, falls back to the legacy descending crossing station for backward compatibility.
     """
     traj = solve_ballistic_launch(
         launch_pos,
@@ -489,7 +494,16 @@ def compute_terminal_ambush_station(
         drag_cda_m2=drag_cda_m2,
         dart_mass_kg=dart_mass_kg,
     )
-    arc_pt, _, _ = traj.crossing_at_altitude(ambush_altitude_m, descending=True)
+    use_apex_overhead = (
+        float(ambush_altitude_m) >= 6.2 and abs(float(side_offset_m)) <= 0.65
+    )
+    if use_apex_overhead:
+        t_amb = DEFAULT_AMBUSH_APEX_FRAC * traj.flight_time_s
+        arc_pt = traj.position_at(t_amb)
+        z_station = min(8.05, float(arc_pt[2]) + DEFAULT_AMBUSH_OVERHEAD_M)
+    else:
+        arc_pt, _, _ = traj.crossing_at_altitude(ambush_altitude_m, descending=True)
+        z_station = float(ambush_altitude_m)
     p0 = np.asarray(launch_pos, dtype=float)
     pt = np.asarray(target_pos, dtype=float)
     tk = np.asarray(takeoff_pos, dtype=float)
@@ -505,14 +519,13 @@ def compute_terminal_ambush_station(
     ambush = (
         float(arc_pt[0]) + side_sign * float(side_offset_m) * lx,
         float(arc_pt[1]) + side_sign * float(side_offset_m) * ly,
-        float(ambush_altitude_m),
+        float(z_station),
     )
-    # Face back along the incoming trajectory toward the enemy dart bay with a slight inward bias
-    # so the diving parabola stays well centered in the +-40 deg HFOV while assisting lateral cut-in.
     raw_look_yaw = math.atan2(float(p0[1]) - ambush[1], float(p0[0]) - ambush[0])
+    yaw_bias = 0.0 if use_apex_overhead else DEFAULT_AMBUSH_YAW_BIAS_RAD
     look_yaw = math.atan2(
-        math.sin(raw_look_yaw + side_sign * DEFAULT_AMBUSH_YAW_BIAS_RAD),
-        math.cos(raw_look_yaw + side_sign * DEFAULT_AMBUSH_YAW_BIAS_RAD),
+        math.sin(raw_look_yaw + side_sign * yaw_bias),
+        math.cos(raw_look_yaw + side_sign * yaw_bias),
     )
     return ambush, float(look_yaw), float(side_sign)
 

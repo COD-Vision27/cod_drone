@@ -1,7 +1,7 @@
 #pragma once
 #include <string_view>
 
-namespace codlog{
+namespace airplan::codlog{
 
   void info(std::string_view message);
   void warn(std::string_view message);

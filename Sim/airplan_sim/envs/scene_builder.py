@@ -164,6 +164,25 @@ def _compose_scene(
             # The dart flies ballistically straight until its first contact.
             dart_body_api = PhysxSchema.PhysxRigidBodyAPI.Apply(dart.GetPrim())
             dart_body_api.GetDisableGravityAttr().Set(True)
+            # Author realistic RMUC dart mass from config (overrides USD asset default) and bind
+            # a compliant low-restitution physics material (TPU/foam guard + nylon fins).
+            dart_mass_kg = (
+                float(config.launch.dart_mass_kg) if config.launch is not None else 0.15
+            )
+            dart_mass_api = UsdPhysics.MassAPI.Apply(dart.GetPrim())
+            dart_mass_api.CreateMassAttr(dart_mass_kg)
+            from pxr import UsdShade
+
+            dart_mat_prim = stage.DefinePrim("/World/PhysicsMaterials/DartCompliantMat", "Material")
+            mat_api = UsdPhysics.MaterialAPI.Apply(dart_mat_prim)
+            mat_api.CreateRestitutionAttr(0.15)
+            mat_api.CreateStaticFrictionAttr(0.20)
+            mat_api.CreateDynamicFrictionAttr(0.18)
+            UsdShade.MaterialBindingAPI.Apply(dart.GetPrim()).Bind(
+                UsdShade.Material(dart_mat_prim),
+                UsdShade.Tokens.strongerThanDescendants,
+                "physics",
+            )
 
         if stage.GetCompositionErrors():
             raise RuntimeError(f"USD composition failed for {output}.")

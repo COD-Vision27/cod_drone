@@ -12,8 +12,8 @@
 # ---------------------------------------------------------------------------
 set(MAVLINK_REPO "${CMAKE_SOURCE_DIR}/third_party/mavlink"
     CACHE PATH "Path to the mavlink repository")
-set(MAVLINK_DIALECT "common"
-    CACHE STRING "MAVLink dialect to generate (common, ardupilotmega, ...)")
+set(MAVLINK_DIALECT "ardupilotmega"
+    CACHE STRING "MAVLink dialect to generate (ardupilotmega, common, ...)")
 set(MAVLINK_WIRE_PROTOCOL "2.0"
     CACHE STRING "MAVLink wire protocol version")
 
@@ -56,14 +56,22 @@ add_library(MAVLink::mavlink ALIAS mavlink)
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
-add_library(serial STATIC src/serial.cpp src/mavlink_parser.cpp)
+find_package(Threads REQUIRED)
+
+add_library(serial STATIC src/serial.cpp src/mavlink_parser.cpp src/mavlink_fc_source.cpp)
+add_library(serial::serial ALIAS serial)
 target_include_directories(serial PUBLIC include)
-target_link_libraries(serial PUBLIC MAVLink::mavlink 
+target_link_libraries(serial PUBLIC MAVLink::mavlink
                              core::core
-                             PRIVATE codlog::codlog)
+                             PRIVATE codlog::codlog Threads::Threads)
 
 # ---------------------------------------------------------------------------
 # TEST
 # ---------------------------------------------------------------------------
 add_subdirectory(test ${CMAKE_CURRENT_SOURCE_DIR}/test/build)
+
+add_executable(mavlink_fc_source_test EXCLUDE_FROM_ALL test/mavlink_fc_source_test.cpp)
+target_link_libraries(mavlink_fc_source_test PRIVATE serial::serial
+                                                     yaml_convert::yaml_convert
+                                                     state_estimator::state_estimator)
 

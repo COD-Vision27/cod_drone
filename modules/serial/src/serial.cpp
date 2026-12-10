@@ -3,7 +3,7 @@
 
 namespace airplan::serial{
 
-    Serial::Serial(const airplan::core::config::SerialConfig & cfg)
+    Serial::Serial(const airplan::core::SerialConfig & cfg)
         : device_(cfg.device),baud_rate_(cfg.baud_rate) {}
 
     bool Serial::open(){

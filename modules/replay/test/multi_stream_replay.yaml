@@ -1,0 +1,16 @@
+sources:
+  replay_fixture:
+    type: replay
+    enabled: true
+
+modules:
+  estimator:
+    type: state_estimator
+    inputs:
+      pose: synthetic.pose
+      imu: synthetic.imu
+  observer:
+    type: environment_observer
+    inputs:
+      range: synthetic.range
+      image: synthetic.front

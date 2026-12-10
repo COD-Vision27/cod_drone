@@ -209,7 +209,7 @@ def _as_launch(value, path: str) -> LaunchConfig:
         aim=_as_str(mapping.get("aim", "plate_center"), f"{path}.aim"),
         elevation_deg=elevation_deg,
         drag_cda_m2=_as_float(mapping.get("drag_cda_m2", 0.0), f"{path}.drag_cda_m2", 0.0),
-        dart_mass_kg=_as_float(mapping.get("dart_mass_kg", 0.30), f"{path}.dart_mass_kg", 0.02),
+        dart_mass_kg=_as_float(mapping.get("dart_mass_kg", 0.15), f"{path}.dart_mass_kg", 0.02),
     )
 
 
@@ -224,6 +224,9 @@ def _as_drone_start(value, path: str) -> DroneStartConfig:
 
 def _as_intercept(value, path: str) -> InterceptConfig:
     mapping = _mapping(value, path)
+    raw_imp = mapping.get("max_impact_impulse_ns")
+    raw_rel = mapping.get("max_impact_rel_speed_mps")
+    raw_ang = mapping.get("max_impact_angular_speed_rad_s")
     return InterceptConfig(
         approach_side_ratio_min=_as_float(
             _require(mapping, "approach_side_ratio_min", path),
@@ -246,6 +249,22 @@ def _as_intercept(value, path: str) -> InterceptConfig:
             f"{path}.wait_time_max_s",
             0.0,
         ),
+        max_impact_impulse_ns=(
+            None
+            if raw_imp is None
+            else _as_float(raw_imp, f"{path}.max_impact_impulse_ns", 0.05)
+        ),
+        max_impact_rel_speed_mps=(
+            None
+            if raw_rel is None
+            else _as_float(raw_rel, f"{path}.max_impact_rel_speed_mps", 0.5)
+        ),
+        max_impact_angular_speed_rad_s=(
+            None
+            if raw_ang is None
+            else _as_float(raw_ang, f"{path}.max_impact_angular_speed_rad_s", 1.0)
+        ),
+        downwash_wake_enabled=bool(mapping.get("downwash_wake_enabled", False)),
     )
 
 
@@ -311,10 +330,55 @@ def _as_detection(value, path: str) -> DetectionConfig:
             1.0,
         ),
         camera_pitch_deg=_as_float(
-            mapping.get("camera_pitch_deg", 22.0),
+            mapping.get("camera_pitch_deg", 10.0),
             f"{path}.camera_pitch_deg",
             -45.0,
             75.0,
+        ),
+        sensor_mode=_as_str(
+            mapping.get("sensor_mode", "tidesense_bearing_stereo"),
+            f"{path}.sensor_mode",
+            ("tidesense_bearing_stereo", "legacy_3d"),
+        ),
+        image_width_px=_as_int(
+            mapping.get("image_width_px", 640),
+            f"{path}.image_width_px",
+            minimum=64,
+        ),
+        image_height_px=_as_int(
+            mapping.get("image_height_px", 400),
+            f"{path}.image_height_px",
+            minimum=64,
+        ),
+        stereo_baseline_m=_as_float(
+            mapping.get("stereo_baseline_m", 0.050),
+            f"{path}.stereo_baseline_m",
+            0.005,
+            1.0,
+        ),
+        stereo_max_range_m=_as_float(
+            mapping.get("stereo_max_range_m", 5.5),
+            f"{path}.stereo_max_range_m",
+            0.0,
+            30.0,
+        ),
+        pixel_noise_px=_as_float(
+            mapping.get("pixel_noise_px", 1.2),
+            f"{path}.pixel_noise_px",
+            0.0,
+            20.0,
+        ),
+        disparity_noise_px=_as_float(
+            mapping.get("disparity_noise_px", 0.5),
+            f"{path}.disparity_noise_px",
+            0.0,
+            10.0,
+        ),
+        min_detect_px=_as_float(
+            mapping.get("min_detect_px", 2.5),
+            f"{path}.min_detect_px",
+            0.0,
+            50.0,
         ),
     )
 

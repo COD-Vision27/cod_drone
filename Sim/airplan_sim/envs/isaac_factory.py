@@ -179,6 +179,10 @@ def build_isaac_mission_env(
             flight_env,
             launch_delay_s=config.launch.delay_s,
             manual_launch=manual_launch or interactive_replay,
+            dart_mass_kg=float(config.launch.dart_mass_kg),
+            downwash_wake_enabled=bool(
+                config.intercept.downwash_wake_enabled if config.intercept is not None else False
+            ),
         )
         mission = MissionEnv(
             config,

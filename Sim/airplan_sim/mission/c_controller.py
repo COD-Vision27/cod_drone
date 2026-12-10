@@ -213,6 +213,29 @@ class CController:
             raise ConfigError("now_s must be finite")
         if self._phase in (CPhase.COMPLETE, CPhase.ABORT):
             return self._output((), self._failure)
+        px, py, pz = state.position_world_m
+        if abs(float(px)) > 14.2 or abs(float(py)) > 7.7 or float(pz) > 8.5 or float(pz) < -0.5:
+            return self._abort(
+                EventType.CRASH,
+                {
+                    "impact_speed": self._speed(state),
+                    "contact_point": tuple(float(v) for v in state.position_world_m),
+                    "reason": "out_of_arena_bounds",
+                },
+                now_s,
+            )
+        if self._phase in (CPhase.INTERCEPT, CPhase.STRIKE, CPhase.VERIFY, CPhase.RECOVER) and float(pz) < 0.22:
+            # Strict Sim2Real anti-crash redline: slamming into the arena floor during intercept or
+            # post-impact recovery is a real crash and must never be masked by bouncing back up.
+            return self._abort(
+                EventType.CRASH,
+                {
+                    "impact_speed": self._speed(state),
+                    "contact_point": tuple(float(v) for v in state.position_world_m),
+                    "reason": "floor_impact",
+                },
+                now_s,
+            )
         if dart_plate_hit and self._phase is not CPhase.VERIFY:
             return self._abort(
                 EventType.DART_HIT_PLATE,
@@ -551,19 +574,25 @@ class CController:
         self._post_impact_hover = (
             float(state.position_world_m[0]),
             float(state.position_world_m[1]),
-            max(2.2, float(state.position_world_m[2])),
+            max(2.2, min(7.8, float(state.position_world_m[2]))),
         )
         event = ControllerEvent(
             EventType.DART_CONTACT,
             {
                 "relative_velocity": contact.relative_velocity_world,
+                "rel_speed_mps": float(
+                    np.linalg.norm(np.asarray(contact.relative_velocity_world, dtype=float))
+                ),
+                "impulse_ns": float(contact.impulse_ns),
+                "is_wake_deflection": bool(contact.is_wake_deflection),
                 "side_ratio": contact.side_ratio,
                 "contact_normal": contact.contact_normal_world,
                 "pre_contact_hover_s": self._wait_time_s,
                 "contact_point": contact.contact_point_world,
                 "impact_tilt_deg": self._tilt_deg(state),
-                "impact_angular_speed_rad_s": float(
-                    np.linalg.norm(state.angular_velocity_body_rad_s)
+                "impact_angular_speed_rad_s": max(
+                    float(np.linalg.norm(state.angular_velocity_body_rad_s)),
+                    float(contact.impact_angular_speed_rad_s),
                 ),
             },
             now_s,

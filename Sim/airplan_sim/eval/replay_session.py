@@ -839,11 +839,18 @@ class MissionReplaySession:
         dart_report = self._info.get("dart_report")
         dart_launched = bool(self._info.get("dart_launched", False))
         dart_active = bool(self._info.get("dart_active", False))
-        dart_pos = (
-            tuple(float(v) for v in dart_report.position_world)
-            if dart_report is not None and (getattr(dart_report, "valid", False) or dart_active)
+        raw_frame = getattr(self.env, "_frame", None)
+        frame_dart_pos = (
+            getattr(raw_frame, "dart_position_world", None)
+            if raw_frame is not None and (dart_launched or dart_active)
             else None
         )
+        if frame_dart_pos is not None:
+            dart_pos = tuple(float(v) for v in frame_dart_pos)
+        elif dart_report is not None and getattr(dart_report, "valid", False):
+            dart_pos = tuple(float(v) for v in dart_report.position_world)
+        else:
+            dart_pos = None
         dart_plate_dist = self._info.get("dart_plate_distance_m")
         if dart_plate_dist is not None:
             dart_plate_dist = float(dart_plate_dist)

@@ -71,7 +71,7 @@ class LaunchConfig:
     aim: str
     elevation_deg: float | None = None
     drag_cda_m2: float = 0.0
-    dart_mass_kg: float = 0.30
+    dart_mass_kg: float = 0.15
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +87,10 @@ class InterceptConfig:
     active_speed_min_mps: float
     wait_tube_radius_m: float
     wait_time_max_s: float
+    max_impact_impulse_ns: float | None = None
+    max_impact_rel_speed_mps: float | None = None
+    max_impact_angular_speed_rad_s: float | None = None
+    downwash_wake_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +110,15 @@ class DetectionConfig:
     latency_s: float
     confirm_hits: int
     min_confidence: float
-    camera_pitch_deg: float = 22.0
+    camera_pitch_deg: float = 10.0
+    sensor_mode: str = "tidesense_bearing_stereo"
+    image_width_px: int = 640
+    image_height_px: int = 400
+    stereo_baseline_m: float = 0.050
+    stereo_max_range_m: float = 5.5
+    pixel_noise_px: float = 1.2
+    disparity_noise_px: float = 0.5
+    min_detect_px: float = 2.5
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,6 +1,6 @@
 #include "spdlog/spdlog.h"
 
-namespace codlog{
+namespace airplan::codlog{
 
   void info(std::string_view message) {
       spdlog::info("{}", message);   // "{}" 占位，避免 message 被当成 format string

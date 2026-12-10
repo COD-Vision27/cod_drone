@@ -1,0 +1,10 @@
+sources:
+  pose_fixture:
+    type: synthetic_pose
+    enabled: true
+
+modules:
+  estimator:
+    type: state_estimator
+    inputs:
+      pose: synthetic.pose

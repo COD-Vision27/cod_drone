@@ -33,17 +33,22 @@ from airplan_sim.contracts.action import ActionMode, MODE_LIMITS
 from airplan_sim.perception.dart_vision_ekf import DartRelativeEstimate
 
 INTERCEPT_CUT_IN_HORIZON_S = 0.64
-INTERCEPT_HOLD_LATERAL_M = 1.42
-INTERCEPT_MIN_SWIPE_SPEED_MPS = 4.20
+INTERCEPT_HOLD_LATERAL_M = 1.20
+INTERCEPT_MIN_SWIPE_SPEED_MPS = 3.20
 INTERCEPT_MAX_VZ_MPS = 3.50
 INTERCEPT_MAX_LOST_S = 0.45
-INTERCEPT_CUT_YAW_BIAS_RAD = 1.28  # ~73 deg into cut once locked -> full 6.0 m/s broadside authority!
-# At ~40 deg sprint tilt and ~4.3 m/s broadside speed, the leading +u_perp rotor guard (~6 cm
-# radius) dips ~3.6 cm below CoM; aiming CoM +3.6 cm above dart with a 9 cm broadside flank lead
-# aligns the leading guard dead-center on the dart CoM (pure horizontal broadside slap).
+INTERCEPT_CUT_YAW_BIAS_RAD = 0.94  # ~54 deg balances lateral authority + continuous <=5.5 m TideSense stereo hits with +18 deg pitch!
+INTERCEPT_PURSUIT_YAW_BIAS_RAD = 2.15  # ~123 deg co-directional chase heading after close-range stereo+bearing EKF lock
+INTERCEPT_CO_DIRECTIONAL_MAX_MPS = 4.20  # match ~38% of dart horizontal speed to slash closing speed <11.5 m/s
+# True physical co-directional backpedal side-nudge geometry: +1.5 cm vertical compensation +
+# 1.8 cm flank lead aligns the 150 g micro150's horizontal side guard dead-center on the 0.15 kg
+# compliant dart's mid-plane (n_y ~ 0.99, n_z ~ 0.06 -> zero vertical lever-arm flip!).
 INTERCEPT_Z_OVER_DART_M = 0.036
-INTERCEPT_STRIKE_SIDE_LEAD_M = 0.09
-INTERCEPT_MAX_ALTITUDE_M = 4.35
+INTERCEPT_STRIKE_SIDE_LEAD_M = 0.018
+INTERCEPT_BELLY_Z_OVER_DART_M = 0.052
+INTERCEPT_BELLY_STAGE_Z_M = 0.42
+INTERCEPT_BELLY_DIP_HORIZON_S = 0.48
+INTERCEPT_MAX_ALTITUDE_M = 8.05
 INTERCEPT_MIN_ALTITUDE_M = 1.75
 
 
@@ -89,6 +94,11 @@ def _predict_rel_ballistic(
     v = v_d.astype(float, copy=True)
     for _ in range(n_sub):
         spd1 = float(np.linalg.norm(v))
+        if not math.isfinite(spd1):
+            break
+        if spd1 > 80.0:
+            v = v * (80.0 / spd1)
+            spd1 = 80.0
         a1 = np.array(
             [
                 -k_drag * spd1 * v[0],
@@ -99,6 +109,9 @@ def _predict_rel_ballistic(
         )
         v_mid = v + 0.5 * h * a1
         spd2 = float(np.linalg.norm(v_mid))
+        if spd2 > 80.0:
+            v_mid = v_mid * (80.0 / spd2)
+            spd2 = 80.0
         a2 = np.array(
             [
                 -k_drag * spd2 * v_mid[0],
@@ -119,18 +132,27 @@ def _solve_along_zero_time(
     k_drag: float,
     u_flight: np.ndarray,
     t_cpa_xy: float,
+    *,
+    v_along_cur: float = 0.0,
+    v_along_tgt: float = 0.0,
+    tau_along: float = 0.25,
 ) -> float:
-    """Solve exact time ``t_cross`` when the aerodynamic dart crosses ``along == 0``."""
-    t = max(0.04, min(float(t_cpa_xy), 3.0))
-    if k_drag <= 1e-12:
-        return t
-    for _ in range(4):
+    """Solve exact rendezvous time ``t_cross`` where dart along-track position meets the chasing drone."""
+    t = max(0.005, min(float(t_cpa_xy), 3.0))
+    for _ in range(6):
         r, v = _predict_rel_ballistic(p_d, v_d, az, k_drag, t)
-        along = float(np.dot(r[:2], u_flight))
-        v_along = float(np.dot(v[:2], u_flight))
-        if abs(along) < 1e-4 or v_along <= 0.25:
+        if abs(v_along_tgt) > 1e-6 or abs(v_along_cur) > 1e-6:
+            exp_t = math.exp(-t / max(tau_along, 1e-3))
+            x_drone = v_along_tgt * t - (v_along_tgt - v_along_cur) * tau_along * (1.0 - exp_t)
+            v_drone_t = v_along_tgt - (v_along_tgt - v_along_cur) * exp_t
+        else:
+            x_drone = 0.0
+            v_drone_t = 0.0
+        along_rel = float(np.dot(r[:2], u_flight)) - x_drone
+        v_closing = float(np.dot(v[:2], u_flight)) - v_drone_t
+        if abs(along_rel) < 1e-4 or v_closing <= 0.5:
             break
-        t = max(0.04, min(3.0, t - along / v_along))
+        t = max(0.005, min(3.0, t - along_rel / v_closing))
     return t
 
 
@@ -182,15 +204,19 @@ class DartInterceptGuidance:
         *,
         cut_in_horizon_s: float = INTERCEPT_CUT_IN_HORIZON_S,
         hold_lateral_m: float = INTERCEPT_HOLD_LATERAL_M,
+        intercept_mode: str = "belly_press",
     ) -> None:
         self._cut_in_horizon_s = float(cut_in_horizon_s)
         self._hold_lateral_m = float(hold_lateral_m)
+        self._intercept_mode = str(intercept_mode)
         self._cutting: bool = False
         self._lost_s: float = 0.0
+        self._prev_v_perp: float | None = None
 
     def reset(self) -> None:
         self._cutting = False
         self._lost_s = 0.0
+        self._prev_v_perp = None
 
     @property
     def cutting(self) -> bool:
@@ -198,6 +224,7 @@ class DartInterceptGuidance:
 
     def pause(self) -> None:
         self._cutting = False
+        self._prev_v_perp = None
 
     def step(
         self,
@@ -219,9 +246,6 @@ class DartInterceptGuidance:
             if self._lost_s >= INTERCEPT_MAX_LOST_S:
                 self._cutting = False
             yaw_only = 0.0
-            if estimate is not None and estimate.valid and estimate.track_hits == 1:
-                yaw_err = math.atan2(estimate.pos_bh_m[1], estimate.pos_bh_m[0])
-                yaw_only = float(np.clip(2.0 * yaw_err, -limits.yaw_max_rad_s, limits.yaw_max_rad_s))
             return DartInterceptCommand(
                 v_fwd_mps=0.0,
                 v_lat_mps=0.0,
@@ -257,11 +281,63 @@ class DartInterceptGuidance:
             self._cutting = False
             return DartInterceptCommand(0.0, 0.0, 0.0, None, False, t_cpa_xy, True)
 
-        # Exact aerodynamic along==0 crossing time (Stage 2 timing & cut-in trigger):
-        # guarantees along==0.000 m at the exact millisecond lat->0 for ALL 35-48 deg dive angles!
-        t_cross = _solve_along_zero_time(p_d, v_d, az, k_drag, u_flight, t_cpa_xy)
-        t_go = max(0.06, min(t_cross, 3.0))
-        r_int, v_int = _predict_rel_ballistic(p_d, v_d, az, k_drag, t_go)
+        if self._intercept_mode == "belly_press":
+            return self._step_belly_press(
+                estimate,
+                p_d,
+                v_d,
+                az,
+                k_drag,
+                u_flight,
+                u_perp,
+                t_cpa_xy,
+                v_drone,
+                limits,
+                drone_z_world_m=drone_z_world_m,
+            )
+
+        # Exact aerodynamic rendezvous time: in Stage 2 co-directional pursuit, accounts for the
+        # drone accelerating smoothly along +u_flight to slash closing speed and impact energy.
+        is_steep_dive = (
+            abs(float(v_d[2])) >= 0.8
+            or abs(float(p_d[2])) >= 0.35
+            or (abs(az) >= 2.0 and t_cpa_xy >= 0.45)
+        )
+        p_dist_m = float(np.linalg.norm(p_d))
+        v_along_cur = float(np.dot(v_drone[:2], u_flight))
+        v_dh_norm = math.sqrt(v_dh_sq)
+        pursuit_active = (
+            self._cutting
+            and is_steep_dive
+            and v_dh_norm >= 7.0
+            and p_dist_m <= 9.2
+            and t_cpa_xy <= 0.72
+            and (estimate.track_hits >= 8 or t_cpa_xy <= 0.58)
+        )
+        # How much co-directional speed along +u_flight fits naturally along body +-X at current yaw:
+        # With Eye-Locked Backpedal-Cut (u_flight[0] ~ -0.94), backpedaling along -X_body aligns
+        # directly with +u_flight while keeping TideSense locked on the incoming dart to impact!
+        v_along_desired = (
+            min(INTERCEPT_CO_DIRECTIONAL_MAX_MPS, 0.38 * v_dh_norm)
+            if pursuit_active
+            else 0.0
+        )
+        # Use current + feasible ramp-up speed in the rendezvous time solver so t_cross stays exact.
+        heading_align = float(np.clip((abs(float(u_flight[0])) + 0.30) / 1.0, 0.35, 1.0))
+        v_along_tgt = v_along_desired * heading_align
+        t_cross = _solve_along_zero_time(
+            p_d,
+            v_d,
+            az,
+            k_drag,
+            u_flight,
+            t_cpa_xy,
+            v_along_cur=v_along_cur if pursuit_active else 0.0,
+            v_along_tgt=v_along_tgt,
+        )
+        t_pred = max(0.005, min(t_cross, 3.0))
+        t_go = max(0.05, min(t_cross, 3.0))
+        r_int, v_int = _predict_rel_ballistic(p_d, v_d, az, k_drag, t_pred)
 
         # Recompute exact horizontal flight/perp unit vectors at predicted intercept instant.
         v_ih = v_int[:2]
@@ -269,21 +345,23 @@ class DartInterceptGuidance:
         if v_ih_norm > 0.5:
             u_flight = v_ih / v_ih_norm
             u_perp = np.array([-u_flight[1], u_flight[0]], dtype=float)
+            v_along_cur = float(np.dot(v_drone[:2], u_flight))
 
         lat_to_line = float(np.dot(r_int[:2], u_perp))
         along_err = float(np.dot(r_int[:2], u_flight))
 
         # In Stage 1 (pre-align outside wait tube), solve where the diving dart pierces the
-        # drone's constant safe intercept altitude plane so ANY 35-48 deg shot aligns purely by
-        # fast horizontal along-track sliding (zero ceiling climbing, zero altitude lag!).
-        is_steep_dive = (
-            abs(float(v_d[2])) >= 0.8
-            or abs(float(p_d[2])) >= 0.35
-            or (abs(az) >= 2.0 and t_cpa_xy >= 0.45)
-        )
+        # drone's constant safe intercept altitude plane only when vertical reach would clip limits.
         t_pierce: float | None = None
         along_pierce = 0.0
-        if not self._cutting and is_steep_dive and estimate.track_hits >= 5:
+        needs_pierce_slide = abs(float(r_int[2])) > 0.85
+        if not needs_pierce_slide and drone_z_world_m is not None:
+            z_proj = float(drone_z_world_m) + float(r_int[2])
+            needs_pierce_slide = (
+                z_proj > INTERCEPT_MAX_ALTITUDE_M + 0.10
+                or z_proj < INTERCEPT_MIN_ALTITUDE_M + 0.25
+            )
+        if not self._cutting and is_steep_dive and estimate.track_hits >= 6 and needs_pierce_slide:
             # Clamp target plane inside safe altitude corridor if world Z is known.
             target_rz = 0.0
             if drone_z_world_m is not None:
@@ -296,41 +374,40 @@ class DartInterceptGuidance:
                 r_p, _ = _predict_rel_ballistic(p_d, v_d, az, k_drag, t_pierce)
                 along_pierce = float(np.dot(r_p[:2], u_flight))
 
-        needed_t = math.sqrt(max(0.0, 2.0 * abs(lat_to_line) / 4.6)) + 0.04
-        trigger_horizon = max(self._cut_in_horizon_s, min(needed_t, 0.92))
+        needed_t = math.sqrt(max(0.0, 2.0 * abs(lat_to_line) / 3.8)) + 0.06
+        trigger_horizon = max(self._cut_in_horizon_s, min(needed_t, 0.86))
+        pos_std_m = float(getattr(estimate, "pos_std_m", 0.0))
+        stereo_active = bool(getattr(estimate, "stereo_active", False))
+        # Guard against premature Stage-2 trigger on noisy far-range bearing-only frames
+        # (d > 10.8 m with pos_std > 1.2 m where range jitter can momentarily dip t_cross).
+        range_ready_for_cut = (
+            p_dist_m <= 10.8
+            or pos_std_m <= 1.2
+            or (p_dist_m <= 12.2 and t_cross <= 0.64)
+        )
         waiting_for_lock = False
-        if t_cross <= trigger_horizon:
-            if estimate.track_hits >= 3 or t_cross <= 0.64:
+        if t_cross <= trigger_horizon and range_ready_for_cut:
+            if (estimate.track_hits >= 6 and (p_dist_m <= 10.8 or pos_std_m <= 1.5)) or (
+                estimate.track_hits >= 3 and t_cross <= 0.64 and p_dist_m <= 10.5
+            ):
                 self._cutting = True
             else:
                 waiting_for_lock = True
 
-        # Preserve ambush inward yaw on early frames, then progressively pivot into the cut
-        # while keeping the dart inside the +-40 deg camera HFOV (dart_ang + 35 deg) down to
-        # t_go <= 0.42 s so close-range EKF updates (3-6 m) eliminate noisy velocity drift before
-        # swinging to full 73 deg (~6.0 m/s) broadside sprint authority.
+        # Eye-Locked Backpedal-Cut visual servoing (Plan C-D):
+        # Holds yaw ~22-25 deg AWAY from the cut direction (+cut_sign), keeping the incoming dart
+        # locked at -22..-25 deg inside TideSense's real +-45 deg HFOV ALL THE WAY to impact
+        # (ZERO blind yaw turn, continuous <=5.5 m B=50 mm stereo lock to d ~ 0.5 m, and nose-up
+        # backpedal pitch that tilts the +18 deg camera upward into the descending dart!).
+        # Simultaneously places +u_perp and +u_flight on OPPOSITE Y_body signs so co-directional
+        # pursuit and lateral side-cut CANCEL in v_lat instead of fighting over v_lat_max=2.0 m/s!
         cut_sign = 1.0 if lat_to_line >= 0.0 else -1.0
-        base_look = math.atan2(float(-u_flight[1]), float(-u_flight[0]))
-        if not self._cutting and estimate.track_hits < 5:
-            bearing_err = math.atan2(float(p_d[1]), float(p_d[0]))
-            if abs(bearing_err) > 0.52:
-                yaw_cmd = float(np.clip(1.6 * bearing_err, -limits.yaw_max_rad_s, limits.yaw_max_rad_s))
-            else:
-                yaw_cmd = 0.0
-        else:
-            if self._cutting or (estimate.track_hits >= 6 and t_go <= 0.96):
-                cut_bias = INTERCEPT_CUT_YAW_BIAS_RAD if estimate.track_hits >= 6 else 0.85
-            else:
-                cut_bias = 0.62
-            yaw_bias = cut_bias * (-cut_sign)
-            desired_yaw_err = math.atan2(
-                math.sin(base_look + yaw_bias),
-                math.cos(base_look + yaw_bias),
-            )
-            yaw_gain = 4.5 if (self._cutting or t_go <= 0.96) else 2.8
-            yaw_cmd = float(
-                np.clip(yaw_gain * desired_yaw_err, -limits.yaw_max_rad_s, limits.yaw_max_rad_s)
-            )
+        bearing_err = math.atan2(float(p_d[1]), float(p_d[0]))
+        fov_lead = (0.52 if self._cutting else 0.38) * cut_sign
+        yaw_gain = 3.6 if self._cutting else 2.6
+        yaw_cmd = float(
+            np.clip(yaw_gain * (bearing_err + fov_lead), -limits.yaw_max_rad_s, limits.yaw_max_rad_s)
+        )
 
         if waiting_for_lock:
             vz_hold = float(
@@ -347,7 +424,7 @@ class DartInterceptGuidance:
             # Hold horizontally on noisy early frames (hits < 5), then smoothly align along-track
             # (sliding to the exact 3D piercing point of ANY 35–48 deg trajectory!) and pre-match
             # altitude while staying strictly outside wait_tube_radius_m laterally.
-            if estimate.track_hits < 5:
+            if estimate.track_hits < 3:
                 t_go_z = min(t_go, 0.80)
                 r_early, _ = _predict_rel_ballistic(p_d, v_d, az, k_drag, t_go_z)
                 vz_cmd = float(
@@ -360,12 +437,24 @@ class DartInterceptGuidance:
                 return DartInterceptCommand(0.0, 0.0, yaw_cmd, vz_cmd, False, t_go, False)
 
             sign_side = 1.0 if lat_to_line >= 0.0 else -1.0
-            err_perp = lat_to_line - sign_side * self._hold_lateral_m
-            v_perp_align = float(np.clip(2.0 * err_perp, -1.5, 1.5))
-            # Along-track slide aligns drone directly abeam the dart's exact piercing point at
-            # constant safe altitude so 35-48 deg trajectories all hit with along==0, vz~0!
-            slide_err = along_pierce if t_pierce is not None else along_err
-            v_along_align = float(np.clip(2.8 * slide_err, -2.8, 2.8))
+            abs_lat = abs(lat_to_line)
+            # Only push outward if encroaching near the 0.30 m wait tube; never retreat away
+            # from the dart under inward VIO drift (1.0-1.4 m) and poison initial cut velocity.
+            min_safe_hold_m = min(0.95, self._hold_lateral_m)
+            if abs_lat > self._hold_lateral_m:
+                err_perp = lat_to_line - sign_side * self._hold_lateral_m
+            elif abs_lat < min_safe_hold_m:
+                err_perp = lat_to_line - sign_side * min_safe_hold_m
+            else:
+                err_perp = 0.0
+            v_perp_align = float(np.clip(2.4 * err_perp, -2.8, 2.8))
+            # Along-track slide aligns drone directly abeam the dart's exact piercing point only
+            # when vertical reach alone would clip the altitude corridor (37/45 deg dives); for
+            # nominal 42 deg dives inside the corridor, hold calm along-track velocity before cut!
+            if t_pierce is not None:
+                v_along_align = float(np.clip(1.2 * along_pierce, -0.85, 0.85))
+            else:
+                v_along_align = float(np.clip(-0.6 * float(np.dot(v_drone[:2], u_flight)), -0.4, 0.4))
             v_xy = v_perp_align * u_perp + v_along_align * u_flight
             vx_cmd = float(np.clip(v_xy[0], -2.8, 3.0))
             vy_cmd = float(np.clip(v_xy[1], -limits.v_lat_max_mps, limits.v_lat_max_mps))
@@ -373,10 +462,10 @@ class DartInterceptGuidance:
                 # Hold steady intercept altitude plane while sliding horizontally to piercing point.
                 vz_cmd = float(np.clip(-0.6 * v_drone[2], -0.8, 0.8))
             else:
-                vz_cap = 1.4 if t_go > 1.1 else 2.4
+                vz_cap = 2.0 if t_go > 1.1 else 2.8
                 vz_cmd = float(
                     np.clip(
-                        2.6 * (r_int[2] + INTERCEPT_Z_OVER_DART_M) - 0.5 * v_drone[2],
+                        3.2 * (r_int[2] + INTERCEPT_Z_OVER_DART_M) - 0.5 * v_drone[2],
                         -vz_cap,
                         vz_cap,
                     )
@@ -389,24 +478,43 @@ class DartInterceptGuidance:
             return DartInterceptCommand(vx_cmd, vy_cmd, yaw_cmd, vz_cmd, False, t_go, False)
 
         # Stage 2 (Committed 3D Side-Cut Intercept):
-        # First-order velocity-lag intercept law along u_perp (strictly perpendicular to dart 3D
-        # velocity regardless of dive pitch -> side_ratio ~ 0.95–0.99 >> 0.50).
-        # Target lat_goal stops 5 cm on the striking side of the dart CoM so the drone's leading
-        # flank ALWAYS slams the dart along +cut_sign instead of crossing early and grazing the back!
+        # Constant-acceleration ZEM guidance along u_perp (strictly perpendicular to dart 3D
+        # velocity -> side_ratio ~ 0.96–0.99 >> 0.50): accelerates MONOTONICALLY into impact
+        # (+25..38 deg forward tilt, v_perp ~ 4.0-4.6 m/s) for any cut-in timing or VIO drift,
+        # eliminating early-arrival cruising and pre-impact reverse-braking tilt inversion!
         v_perp_cur = float(np.dot(v_drone[:2], u_perp))
-        # High-G 8.2 m/s^2 steep-dive broadside sprint tracks faster (tau_v ~ 0.24 s) than flat
-        # 5-7.5 m/s^2 shots; smooth flank_lead places the leading +u_perp guard (~11 cm from CoM)
-        # dead-center on the dart without a late-stage surge past lat == 0.
-        tau_v = 0.29
-        alpha_h = tau_v * (1.0 - math.exp(-t_go / tau_v))
-        beta_h = max(t_go - alpha_h, 0.06)
         flank_lead_m = INTERCEPT_STRIKE_SIDE_LEAD_M if is_steep_dive else 0.0
-        lat_goal = (
-            lat_to_line - cut_sign * flank_lead_m
-            if abs(lat_to_line) > flank_lead_m
-            else lat_to_line
-        )
-        v_perp_des = (lat_goal - v_perp_cur * alpha_h) / beta_h
+        lat_goal = lat_to_line - cut_sign * flank_lead_m
+        if is_steep_dive:
+            # 2nd-order optimal PN/ZEM law (N'=3.0) with onboard lateral acceleration coast
+            # prediction (tau_a=0.11 s accounts for quadrotor attitude/motor slew lag so the
+            # drone unwinds 40 deg sprint bank in time and lands squarely at lat_CoM=+0.05 m
+            # without 10-15 cm overshoot or violent reverse-braking tilt inversion).
+            t_eff = max(t_go, 0.12)
+            a_perp_cur = (
+                float(np.clip((v_perp_cur - self._prev_v_perp) / dt, -9.0, 9.0))
+                if self._prev_v_perp is not None
+                else 0.0
+            )
+            self._prev_v_perp = v_perp_cur
+            tau_a = 0.07
+            accel_coast = a_perp_cur * tau_a * (t_go - tau_a * (1.0 - math.exp(-t_go / tau_a)))
+            zem_lat = lat_goal - v_perp_cur * t_go - accel_coast
+            # Keep early bearing-only acceleration calm (a_cap=4.6, |v_perp|<=2.35 while t_go>0.36)
+            # so noisy far-range estimates never cause inward overshoot or starve v_along via v_lat_max;
+            # once close-range <=5.5 m stereo locks (pe<=4 cm), open full precision tracking!
+            a_cap = 6.2 if t_go > 0.38 else 8.4
+            a_req_signed = float(np.clip(3.0 * (cut_sign * zem_lat) / (t_eff * t_eff), -3.2, a_cap))
+            v_perp_des = v_perp_cur + 0.30 * (cut_sign * a_req_signed)
+            if t_go > 0.24:
+                v_perp_des = float(np.clip(v_perp_des, -3.10, 3.10))
+            alpha_h = 0.24 * (1.0 - math.exp(-t_go / 0.24))
+            beta_h = max(t_go - alpha_h, 0.06)
+        else:
+            tau_v = 0.29
+            alpha_h = tau_v * (1.0 - math.exp(-t_go / tau_v))
+            beta_h = max(t_go - alpha_h, 0.06)
+            v_perp_des = (lat_goal - v_perp_cur * alpha_h) / beta_h
 
         if (
             abs(lat_to_line) > 0.04
@@ -417,15 +525,49 @@ class DartInterceptGuidance:
             if swipe_sign * v_perp_des < INTERCEPT_MIN_SWIPE_SPEED_MPS:
                 v_perp_des = swipe_sign * INTERCEPT_MIN_SWIPE_SPEED_MPS
 
-        # Tightly bounded along-track residual trim (kills drift & closes small residual along_err
-        # without ever compromising side_ratio >= 0.96).
-        v_along_cur = float(np.dot(v_drone[:2], u_flight))
-        along_cap = min(0.45, 0.16 * abs(v_perp_des))
-        if abs(along_err) > 0.03:
-            v_along_raw = (along_err - v_along_cur * alpha_h) / beta_h
-            v_along_des = float(np.clip(v_along_raw, -along_cap, along_cap))
+        # Co-directional pursuit along +u_flight: prioritize exact lateral closure (v_perp_des)
+        # first, then allocate all remaining body-frame thrust budget to co-directional speed
+        # along +u_flight (never letting v_along clip v_perp via limits.v_lat_max_mps!).
+        if pursuit_active:
+            # Guarantee side_ratio >= 0.65 >> 0.50 even when v_perp slows near impact, and ramp
+            # v_along smoothly (rate <= 5.5 m/s^2) so nose-up backpedal pitch stays <= ~26 deg
+            # and keeps the incoming dart centered inside TideSense's +-31 deg VFOV!
+            v_perp_ref = max(abs(v_perp_des), abs(v_perp_cur))
+            max_along_for_side = min(INTERCEPT_CO_DIRECTIONAL_MAX_MPS, 1.05 * v_perp_ref)
+            v_along_ramp_cap = max(0.8, v_along_cur + 1.35)
+            v_along_des = float(
+                np.clip(
+                    v_along_desired,
+                    0.0,
+                    min(INTERCEPT_CO_DIRECTIONAL_MAX_MPS, max_along_for_side, v_along_ramp_cap),
+                )
+            )
+            # Clip v_along_des so v_perp_des * u_perp + v_along_des * u_flight fits inside
+            # |vy| <= limits.v_lat_max_mps and vx >= -0.75 * v_fwd_max (symmetric X-frame
+            # micro150 backpedal authority) without scaling down v_perp!
+            vy_p = v_perp_des * float(u_perp[1])
+            uf_y = float(u_flight[1])
+            if abs(uf_y) > 1e-4:
+                lo_a = (-limits.v_lat_max_mps - vy_p) / uf_y
+                hi_a = (limits.v_lat_max_mps - vy_p) / uf_y
+                if lo_a > hi_a:
+                    lo_a, hi_a = hi_a, lo_a
+                if hi_a >= 0.0:
+                    v_along_des = float(np.clip(v_along_des, max(0.0, lo_a), hi_a))
+                else:
+                    v_along_des = 0.0
+            vx_p = v_perp_des * float(u_perp[0])
+            uf_x = float(u_flight[0])
+            if uf_x < -1e-4:
+                max_a_rev = (-0.75 * limits.v_fwd_max_mps - vx_p) / uf_x
+                v_along_des = min(v_along_des, max(0.0, max_a_rev))
         else:
-            v_along_des = float(np.clip(-0.6 * v_along_cur, -0.35, 0.35))
+            along_cap = min(0.45, 0.16 * abs(v_perp_des))
+            if abs(along_err) > 0.03:
+                v_along_raw = (along_err - v_along_cur * alpha_h) / beta_h
+                v_along_des = float(np.clip(v_along_raw, -along_cap, along_cap))
+            else:
+                v_along_des = float(np.clip(-0.6 * v_along_cur, -0.35, 0.35))
 
         v_xy_raw = v_perp_des * u_perp + v_along_des * u_flight
         vx_raw, vy_raw = float(v_xy_raw[0]), float(v_xy_raw[1])
@@ -434,8 +576,8 @@ class DartInterceptGuidance:
             scale = min(scale, limits.v_lat_max_mps / abs(vy_raw))
         if vx_raw > limits.v_fwd_max_mps and vx_raw > 1e-6:
             scale = min(scale, limits.v_fwd_max_mps / vx_raw)
-        elif vx_raw < -limits.v_fwd_max_mps * 0.5 and abs(vx_raw) > 1e-6:
-            scale = min(scale, (limits.v_fwd_max_mps * 0.5) / abs(vx_raw))
+        elif vx_raw < -limits.v_fwd_max_mps * 0.75 and abs(vx_raw) > 1e-6:
+            scale = min(scale, (limits.v_fwd_max_mps * 0.75) / abs(vx_raw))
         vx_cmd = vx_raw * scale
         vy_cmd = vy_raw * scale
         h_norm = math.hypot(vx_cmd, vy_cmd)
@@ -444,13 +586,14 @@ class DartInterceptGuidance:
             vx_cmd *= c_scale
             vy_cmd *= c_scale
 
-        # Exact first-order vertical intercept (inner loop tau_z ~ 0.14 s) dead-center on dart.
+        # Exact first-order vertical intercept (inner loop tau_z ~ 0.133 s) aligning cleanly with
+        # the diving dart's flank for a gentle, real physical co-directional side-nudge.
         r_z_target = r_int[2] + INTERCEPT_Z_OVER_DART_M
-        tau_z = 0.14
+        tau_z = 0.133
         alpha_z = tau_z * (1.0 - math.exp(-t_go / tau_z))
-        beta_z = max(t_go - alpha_z, 0.08)
-        vz_up_max = 0.80 if estimate.track_hits < 6 else 2.40
-        vz_dn_max = -0.90 if estimate.track_hits < 6 else -2.60
+        beta_z = max(t_go - alpha_z, 0.05)
+        vz_up_max = 1.20 if estimate.track_hits < 6 else 3.20
+        vz_dn_max = -1.20 if estimate.track_hits < 6 else -3.40
         vz_cmd = float(
             np.clip(
                 (r_z_target - v_drone[2] * alpha_z) / beta_z,
@@ -464,3 +607,142 @@ class DartInterceptGuidance:
             elif float(drone_z_world_m) <= INTERCEPT_MIN_ALTITUDE_M and vz_cmd < 0.0:
                 vz_cmd = 0.0
         return DartInterceptCommand(vx_cmd, vy_cmd, yaw_cmd, vz_cmd, True, t_go, False)
+
+    def _step_belly_press(
+        self,
+        estimate: DartRelativeEstimate,
+        p_d: np.ndarray,
+        v_d: np.ndarray,
+        az: float,
+        k_drag: float,
+        u_flight: np.ndarray,
+        u_perp: np.ndarray,
+        t_cpa_xy: float,
+        v_drone: np.ndarray,
+        limits,
+        *,
+        drone_z_world_m: float | None,
+    ) -> DartInterceptCommand:
+        """Upper-Ascent / Apex Hover CoM Belly-Press: zero-flip, zero-drop vertical deflection.
+
+        Stage 1 (t_go > 0.48 s): centers laterally above the dart flight line (dy -> 0) and holds
+        0.44 m ABOVE the predicted crossing altitude (strictly outside the 0.30 m wait tube).
+        Stage 2 (t_go <= 0.48 s): holds level hover horizontally (zero pre-impact pitch) while
+        descending smoothly onto z_dart + 0.058 m so the rising dart grazes the drone's solid
+        flat bottom center (n_z ~ -0.99, r_x=r_y=0 -> minimal torque, zero drop, huge miss).
+        """
+        v_along_cur = float(np.dot(v_drone[:2], u_flight))
+        # First predict nominal zero-along-speed crossing to check whether a fast low-angle
+        # dart (37-40 deg) would exceed the 12.2 m/s survivability closing-speed redline.
+        t_cross0 = _solve_along_zero_time(
+            p_d,
+            v_d,
+            az,
+            k_drag,
+            u_flight,
+            t_cpa_xy,
+            v_along_cur=0.0,
+            v_along_tgt=0.0,
+        )
+        _, v_int0 = _predict_rel_ballistic(p_d, v_d, az, k_drag, max(0.005, min(t_cross0, 3.0)))
+        rel_speed_hover_est = math.hypot(
+            float(np.linalg.norm(v_int0[:2])),
+            float(v_int0[2]) + 0.90,
+        )
+        need_mild_along = rel_speed_hover_est > 12.05 and t_cross0 <= 0.66
+        v_along_tgt = (
+            min(1.50, max(0.0, rel_speed_hover_est - 11.40)) if need_mild_along else 0.0
+        )
+
+        if need_mild_along:
+            t_cross = _solve_along_zero_time(
+                p_d,
+                v_d,
+                az,
+                k_drag,
+                u_flight,
+                t_cpa_xy,
+                v_along_cur=v_along_cur,
+                v_along_tgt=v_along_tgt,
+            )
+        else:
+            t_cross = t_cross0
+        t_pred = max(0.005, min(t_cross, 3.0))
+        t_go = max(0.05, min(t_cross, 3.0))
+        r_int, v_int = _predict_rel_ballistic(p_d, v_d, az, k_drag, t_pred)
+
+        v_ih = v_int[:2]
+        v_ih_norm = float(np.linalg.norm(v_ih))
+        if v_ih_norm > 0.5:
+            u_flight = v_ih / v_ih_norm
+            u_perp = np.array([-u_flight[1], u_flight[0]], dtype=float)
+            v_along_cur = float(np.dot(v_drone[:2], u_flight))
+
+        lat_to_line = float(np.dot(r_int[:2], u_perp))
+        v_perp_cur = float(np.dot(v_drone[:2], u_perp))
+
+        # Face smoothly toward the incoming dart (zero yaw whip).
+        bearing_err = math.atan2(float(p_d[1]), float(p_d[0]))
+        yaw_cmd = float(np.clip(2.4 * bearing_err, -1.8, 1.8))
+
+        # Guard against bad early monocular velocity seed pointing away from the drone:
+        # hold calm station and keep eyes locked until stereo/bearing converges.
+        if t_cpa_xy < 0.0 or (
+            not getattr(estimate, "stereo_active", False)
+            and float(np.dot(p_d[:2], v_d[:2])) > 0.0
+        ):
+            return DartInterceptCommand(0.0, 0.0, yaw_cmd, None, False, None, False)
+
+        if t_cross <= INTERCEPT_BELLY_DIP_HORIZON_S and estimate.track_hits >= 2:
+            self._cutting = True
+
+        # Horizontal: stay dead-center on dy = 0; keep level hover for 42-45 deg darts and apply
+        # only a smooth early co-directional glide (<=1.55 m/s) for 37-40 deg darts so closing
+        # speed stays well below the 12.2 m/s survivability redline with near-zero pitch at impact.
+        v_perp_des = float(np.clip(3.2 * lat_to_line - 0.85 * v_perp_cur, -1.5, 1.5))
+        if need_mild_along:
+            v_along_des = float(np.clip(v_along_tgt, 0.0, 1.55))
+        else:
+            v_along_des = float(np.clip(-0.6 * v_along_cur, -0.40, 0.40))
+
+        v_xy = v_perp_des * u_perp + v_along_des * u_flight
+        vx_raw, vy_raw = float(v_xy[0]), float(v_xy[1])
+        scale = 1.0
+        if abs(vy_raw) > limits.v_lat_max_mps and abs(vy_raw) > 1e-6:
+            scale = min(scale, limits.v_lat_max_mps / abs(vy_raw))
+        if vx_raw > limits.v_fwd_max_mps and vx_raw > 1e-6:
+            scale = min(scale, limits.v_fwd_max_mps / vx_raw)
+        elif vx_raw < -limits.v_fwd_max_mps * 0.75 and abs(vx_raw) > 1e-6:
+            scale = min(scale, (limits.v_fwd_max_mps * 0.75) / abs(vx_raw))
+        vx_cmd = vx_raw * scale
+        vy_cmd = vy_raw * scale
+        h_norm = math.hypot(vx_cmd, vy_cmd)
+        if h_norm > limits.v_combined_max_mps and h_norm > 1e-6:
+            c_scale = limits.v_combined_max_mps / h_norm
+            vx_cmd *= c_scale
+            vy_cmd *= c_scale
+
+        # Vertical: Stage 1 pre-stage +0.44 m above trajectory (strictly outside 0.30 m wait tube);
+        # Stage 2 exact lag-compensated calm descent onto z_dart + 0.058 m solid belly CoM.
+        stage_z_m = 0.48 if v_along_tgt > 0.7 else INTERCEPT_BELLY_STAGE_Z_M
+        if not self._cutting:
+            r_z_stage = float(r_int[2]) + stage_z_m
+            vz_cmd = float(np.clip(3.6 * r_z_stage - 0.5 * v_drone[2], -3.4, 3.4))
+        else:
+            z_over_dart = 0.058 if v_along_tgt > 1.0 else INTERCEPT_BELLY_Z_OVER_DART_M
+            r_z_target = float(r_int[2]) + z_over_dart
+            tau_z = 0.133
+            alpha_z = tau_z * (1.0 - math.exp(-t_go / tau_z))
+            beta_z = max(t_go - alpha_z, 0.05)
+            vz_cmd = float(np.clip((r_z_target - v_drone[2] * alpha_z) / beta_z, -3.5, 3.0))
+            # Guarantee active downward speed (>= 0.78 m/s > 0.50 m/s) without forcing early
+            # downward overshoot on climbing intercepts (45 deg) or slow-motion darts.
+            if t_go <= 0.14 and r_z_target <= 0.08 and vz_cmd > -0.78:
+                vz_cmd = -0.78
+
+        if drone_z_world_m is not None:
+            if float(drone_z_world_m) >= INTERCEPT_MAX_ALTITUDE_M and vz_cmd > 0.0:
+                vz_cmd = 0.0
+            elif float(drone_z_world_m) <= INTERCEPT_MIN_ALTITUDE_M and vz_cmd < 0.0:
+                vz_cmd = 0.0
+        return DartInterceptCommand(vx_cmd, vy_cmd, yaw_cmd, vz_cmd, self._cutting, t_go, False)

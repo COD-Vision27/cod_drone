@@ -27,6 +27,8 @@ class DartContact:
     pre_contact_hover_s: float
     contact_point_world: Vec3
     impulse_ns: float
+    impact_angular_speed_rad_s: float = 0.0
+    is_wake_deflection: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "t_s", as_finite_scalar(self.t_s, "t_s"))
@@ -45,11 +47,18 @@ class DartContact:
                     for v in as_finite_vector(getattr(self, name), 3, name)
                 ),
             )
-        for name in ("side_ratio", "active_speed_mps", "pre_contact_hover_s", "impulse_ns"):
+        for name in (
+            "side_ratio",
+            "active_speed_mps",
+            "pre_contact_hover_s",
+            "impulse_ns",
+            "impact_angular_speed_rad_s",
+        ):
             value = as_finite_scalar(getattr(self, name), name)
             if value < 0.0:
                 raise ContractError(f"{name} must be nonnegative")
             object.__setattr__(self, name, value)
+        object.__setattr__(self, "is_wake_deflection", bool(self.is_wake_deflection))
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +138,25 @@ def evaluate_intercept(
         failures.append("head_on")
     if wait_violation:
         failures.append("wait")
+    # Sim2Real micro150 survivability hard redlines on physical contact (non-contact downwash
+    # wake deflections impart zero rigid-body shock to the airframe).
+    if not contact.is_wake_deflection:
+        rel_speed = float(np.linalg.norm(np.asarray(contact.relative_velocity_world, dtype=float)))
+        if (
+            config.max_impact_impulse_ns is not None
+            and contact.impulse_ns > config.max_impact_impulse_ns
+        ):
+            failures.append("impulse_limit")
+        if (
+            config.max_impact_rel_speed_mps is not None
+            and rel_speed > config.max_impact_rel_speed_mps
+        ):
+            failures.append("rel_speed_limit")
+        if (
+            config.max_impact_angular_speed_rad_s is not None
+            and contact.impact_angular_speed_rad_s > config.max_impact_angular_speed_rad_s
+        ):
+            failures.append("angular_speed_limit")
     return InterceptEvaluation(
         valid=not failures,
         failed_checks=tuple(failures),

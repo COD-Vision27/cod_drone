@@ -15,6 +15,7 @@ from airplan_sim.contracts.action import (
     map_action,
 )
 from airplan_sim.contracts.events import EventType
+from airplan_sim.contracts.reports import ReportSource
 from airplan_sim.contracts.observation import (
     OBSERVATION_SCHEMA_V1,
     OBSERVATION_SCHEMA_V2,
@@ -709,6 +710,7 @@ class MissionEnv:
                             and dart_candidate is not None
                             and dart_candidate.cutting
                             and not freeze_height_cur_z
+                            and getattr(self._dart_guidance, "_intercept_mode", "side_cut") != "belly_press"
                         )
                         else None
                     )
@@ -1097,6 +1099,7 @@ class MissionEnv:
             age_s = 0.0
         az = -float(self._layout.dart_gravity_mps2) if self._layout is not None else -9.81
         drag_k = float(getattr(self._layout, "dart_drag_k_inv_m", 0.0)) if self._layout is not None else 0.0
+        is_ideal = dart.source is ReportSource.SIM_IDEAL
         return DartRelativeEstimate(
             valid=True,
             measured_this_frame=True,
@@ -1105,10 +1108,12 @@ class MissionEnv:
             az_mps2=az,
             distance_m=float(math.sqrt(pos_bh[0] ** 2 + pos_bh[1] ** 2 + pos_bh[2] ** 2)),
             confidence=float(dart.confidence),
-            track_hits=2,
+            track_hits=10 if is_ideal else 2,
             capture_time_s=float(dart.capture_time_s),
             age_s=age_s,
             drag_k_inv_m=drag_k,
+            pos_std_m=0.0 if is_ideal else 0.05,
+            stereo_active=is_ideal,
         )
 
     def _resolve_strike_estimate(self, reported_state, cur_yaw: float) -> PlateRelativeEstimate | None:
